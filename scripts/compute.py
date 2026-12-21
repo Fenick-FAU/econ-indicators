@@ -121,7 +121,7 @@ def fmt_change(c: float, kind: str) -> str:
     mag = abs(c)
     if kind == "pp":
         return f"{sign}{mag:.2f} pt" if mag and mag < 0.1 else f"{sign}{mag:.1f} pt"
-    return f"{sign}{mag:.1f}%"
+    return f"{sign}{mag:.2f}%" if mag and mag < 0.1 else f"{sign}{mag:.1f}%"
 
 
 def nice_ticks(lo: float, hi: float, n: int = 5) -> list[float]:
