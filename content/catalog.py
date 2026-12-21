@@ -81,6 +81,7 @@ GROUPS = [
 
 PAGE_SECTIONS = [
     ("compare", "Compare indicators", 1),
+    ("country-compare", "Compare countries", 3),
     ("release-calendar", "Release calendar", 4),
     ("agencies", "Agencies and organizations", 4),
     ("about", "About this page", 1),

@@ -62,6 +62,10 @@ jobs:
           pip install --quiet openpyxl==3.1.5
           python scripts/fetch_fiscal.py
 
+      - name: Fetch World Bank and IMF country data (keeps last good data on failure)
+        if: steps.gate.outputs.go == 'true'
+        run: python scripts/fetch_intl.py
+
       - name: Commit updated data
         if: steps.gate.outputs.go == 'true'
         run: |
@@ -90,7 +94,7 @@ jobs:
 
       - name: Validate data files
         if: steps.gate.outputs.go == 'true'
-        run: python -c "import json,glob; [json.load(open(f)) for f in glob.glob('data/*.json')]; print('data files OK')"
+        run: python -c "import json,glob; [json.load(open(f)) for f in glob.glob('data/*.json') + glob.glob('data/intl/*.json')]; print('data files OK')"
 
       - name: Test
         if: steps.gate.outputs.go == 'true'

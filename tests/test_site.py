@@ -142,6 +142,36 @@ class FiscalTests(unittest.TestCase):
         self.assertIn("Receipts by source, FY 2026", page)
 
 
+class IntlTests(unittest.TestCase):
+    def test_country_section_renders_with_synthetic_data(self):
+        from content.intl import INTL
+        tmp = Path(tempfile.mkdtemp())
+        fixture(tmp)
+        d = tmp / "intl"
+        d.mkdir()
+        (d / "countries.json").write_text(json.dumps({"USA": {"name": "United States", "agg": False},
+                                                      "WLD": {"name": "World", "agg": True}}))
+        key = next(iter(INTL))
+        (d / f"{key}.json").write_text(json.dumps({"name": "Test", "definition": "Synthetic.", "source": "Test source",
+                                                    "source_url": "https://example.org", "projection_from": 2026,
+                                                    "data": {"USA": [[1990, 1.0], [2031, 2.0]]}}))
+        out = tmp / "index.html"
+        build.build(tmp, out)
+        page = out.read_text()
+        self.assertIn('id="country-compare"', page)
+        self.assertIn('class="ccindex"', page)
+        self.assertTrue((tmp / "intl" / f"{key}.json").exists())
+        self.assertTrue((out.parent / "intl" / f"{key}.json").exists())
+
+    def test_rounding_and_unchanged_files(self):
+        import fetch_intl
+        self.assertEqual(fetch_intl.sig(123456.789), 123500.0)
+        self.assertEqual(fetch_intl.sig(0.000123456), 0.0001235)
+        f = Path(tempfile.mkdtemp()) / "x.json"
+        self.assertTrue(fetch_intl.write_if_changed(f, {"a": 1}))
+        self.assertFalse(fetch_intl.write_if_changed(f, {"a": 1}))
+
+
 class BuildTests(unittest.TestCase):
     def build(self, **kw):
         tmp = Path(tempfile.mkdtemp())

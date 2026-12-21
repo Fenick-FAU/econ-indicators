@@ -24,6 +24,7 @@ from content.catalog import GROUPS, PAGE_SECTIONS  # noqa: E402
 from content.details import DETAILS  # noqa: E402
 from content.sources import SOURCES  # noqa: E402
 from content.series import ALL_SERIES  # noqa: E402
+from content.intl import DEFAULT_SELECTED, FEATURED, INTL  # noqa: E402
 from content.metrics import EARLIEST, METRICS, REC_START, UNITS, metric_for  # noqa: E402
 
 ET = ZoneInfo("America/New_York")
@@ -39,6 +40,7 @@ class Data:
         self.status = status
         self.sankey = fiscal.get("sankey", {})
         self.fiscal = fiscal
+        self.intl: dict = {}
 
     def obs(self, sid: str) -> list:
         return self.series.get(sid, {}).get("observations", [])
@@ -321,9 +323,9 @@ def static_svg(sec_id: str, title: str, lines: list, fmt: str, zero: bool, spans
             + "".join(parts) + "</svg>")
 
 
-def range_controls(label: str) -> str:
-    btns = "".join(f'<button type="button" data-y="{y}" aria-pressed="{"true" if y == "10" else "false"}">{t}</button>'
-                   for y, t in (("5", "5Y"), ("10", "10Y"), ("20", "20Y"), ("max", "Max")))
+def range_controls(label: str, years=("5", "10", "20", "max"), default="10") -> str:
+    btns = "".join(f'<button type="button" data-y="{y}" aria-pressed="{"true" if y == default else "false"}">'
+                   f'{"Max" if y == "max" else y + "Y"}</button>' for y in years)
     return (f'<div class="range js-only" role="group" aria-label="{esc(label)}">{btns}'
             '<label>From <select class="from"></select></label>'
             '<label>to <select class="to"></select></label></div>')
@@ -453,6 +455,99 @@ def sankey_html(data: Data) -> str:
             '</div></details></figure>')
 
 
+# ---------------------------------------------------------------- country comparison
+
+def intl_index(data_dir: Path) -> dict:
+    """Small index the page loads first: dataset list with coverage, countries, featured list."""
+    d = data_dir / "intl"
+    cfile = d / "countries.json"
+    if not cfile.exists():
+        return {}
+    countries = json.loads(cfile.read_text())
+    sets = {}
+    for key, spec in INTL.items():
+        f = d / f"{key}.json"
+        if not f.exists():
+            continue
+        ds = json.loads(f.read_text())
+        years = [p[0] for pts in ds["data"].values() for p in pts]
+        sets[key] = {"short": spec["short"], "name": ds["name"], "topic": spec["topic"], "unit": spec["unit"],
+                     "fmt": spec["fmt"], "src": spec["src"], "first": min(years), "last": max(years),
+                     "n": len(ds["data"]), "proj": ds.get("projection_from"), "own": bool(spec.get("own_scale"))}
+    return {"sets": sets, "countries": countries, "featured": FEATURED, "default": DEFAULT_SELECTED}
+
+
+def copy_intl(data_dir: Path, site: Path) -> None:
+    src = data_dir / "intl"
+    if not src.exists():
+        return
+    dst = site / "intl"
+    dst.mkdir(parents=True, exist_ok=True)
+    for f in src.glob("*.json"):
+        (dst / f.name).write_text(f.read_text())
+
+
+def country_compare_html(idx: dict) -> str:
+    if not idx.get("sets"):
+        return ('<section id="country-compare" class="pagesec" aria-labelledby="country-compare-h">'
+                '<h2 id="country-compare-h">Compare countries</h2>'
+                '<p class="soon">Country data will appear after the next data update. The link to this section is '
+                'permanent.</p></section>')
+    groups: dict[str, list] = {}
+    for key, s in idx["sets"].items():
+        groups.setdefault(s["topic"], []).append((key, s))
+    opts = "".join(
+        f'<optgroup label="{esc(t)}">' + "".join(
+            f'<option value="{k}">{esc(s["short"])} ({s["first"]}–{s["last"]})</option>' for k, s in items)
+        + "</optgroup>" for t, items in groups.items())
+    n_sets, n_c = len(idx["sets"]), max(s["n"] for s in idx["sets"].values())
+    payload = json.dumps(idx, separators=(",", ":")).replace("</", "<\\/")
+    return f'''<section id="country-compare" class="pagesec" aria-labelledby="country-compare-h">
+<h2 id="country-compare-h">Compare countries</h2>
+<p>{n_sets} measures for up to {n_c} countries and groups, many going back to 1960 (and IMF historical government
+finance data to the 1800s), from the World Bank and the International Monetary Fund. Pick a measure, then the
+countries. Each measure shows its producer’s own definition. IMF forecasts are labeled as projections.</p>
+<noscript><p class="soon">The country comparison needs JavaScript.</p></noscript>
+<div class="cc js-only">
+<div class="cc-controls">
+<label class="cc-indlab">Measure <select class="cc-ind">{opts}</select></label>
+<div class="cc-countries"><span class="cc-lab" id="cc-sel-lab">Countries (up to 8 highlighted)</span>
+<ul class="cc-chips" aria-labelledby="cc-sel-lab"></ul>
+<label class="cc-addlab">Add a country or group <input class="cc-add" list="cc-list" placeholder="Type a name…" autocomplete="off"></label>
+<datalist id="cc-list"></datalist>
+<div class="cc-quick" role="group" aria-label="Quick selections">
+<button type="button" data-set="default">Large economies</button><button type="button" data-set="g7">G7</button>
+<button type="button" data-set="brics">BRICS</button><button type="button" data-set="americas">Americas</button>
+<button type="button" data-set="europe">Europe</button><button type="button" data-set="world">World and groups</button>
+<button type="button" data-set="clear">Clear</button></div></div>
+<label class="cc-ctxlab"><input type="checkbox" class="cc-ctx" checked> Show the other featured countries in gray</label>
+</div>
+<p class="cc-msg" role="status" aria-live="polite"></p>
+<figure class="chart cc-chart"><figcaption><span class="cc-title"></span> <span class="rangecap"></span></figcaption>
+{range_controls("Date range for the country chart", years=("10", "20", "50", "max"), default="50")}
+<ul class="legend"></ul><div class="plot"></div>
+<p class="chart-note cc-note"></p></figure>
+<figure class="cc-bars"><figcaption><span class="cc-bartitle"></span>
+<label class="cc-yearlab">Year <select class="cc-year"></select></label></figcaption><div class="cc-barplot"></div></figure>
+<details class="datatable cc-tablebox"><summary>Data as a table</summary><div class="tablewrap"><table class="plain cc-table"></table></div></details>
+<div class="cc-about"></div>
+<p><button type="button" class="copylink">Copy a link to this comparison</button> <span class="copied" role="status"></span></p>
+</div>
+<script type="application/json" class="ccindex">{payload}</script>
+</section>'''
+
+
+def country_links_html(sec_id: str, idx: dict) -> str:
+    sets = [(k, s) for k, s in (idx.get("sets") or {}).items() if INTL[k].get("indicator") == sec_id]
+    if not sets:
+        return ""
+    lis = "".join(f'<li><a href="?ind={k}#country-compare">{esc(s["short"])}</a> '
+                  f'<span class="vs">({s["first"]}–{s["last"]}, {s["n"]} countries and groups)</span></li>'
+                  for k, s in sets)
+    return (f'<div id="{sec_id}-compare" class="block cc-links"><h4>Compare countries</h4>'
+            f'<p>Each comparison shows the producer’s own definition and source.</p><ul>{lis}</ul></div>')
+
+
 def compare_html() -> str:
     topics: dict[str, list] = {}
     for k, m in METRICS.items():
@@ -524,7 +619,7 @@ def section_html(sec_id: str, title: str, phase: int, data: Data, run_at: str | 
 <div class="block glance-block"><h4>How it’s measured, at a glance</h4>{glance_html(spec["glance"], cites)}</div>
 <details id="{sec_id}-measured" class="block measured"><summary>How it’s measured: full details</summary>
 <div class="panel">{measured}{pending}<h4>Official documentation and schedules</h4><ul>{links}</ul></div></details>
-<div id="{sec_id}-course" class="block course"><h4>In the course</h4><ul>{course}</ul></div>
+{country_links_html(sec_id, data.intl)}<div id="{sec_id}-course" class="block course"><h4>In the course</h4><ul>{course}</ul></div>
 {cites.list_html()}</section>'''
 
 
@@ -575,13 +670,14 @@ def toc_html() -> str:
 
 def build(data_dir: Path = ROOT / "data", out: Path = ROOT / "site" / "index.html") -> Path:
     data = load_data(data_dir)
+    data.intl = intl_index(data_dir)
     status, run_at = status_html(data)
     groups = []
     for gname, items in GROUPS:
         gid = "g-" + re.sub(r"[^a-z]+", "-", gname.lower()).strip("-")
         secs = "".join(section_html(i, t, p, data, run_at) for i, t, p in items)
         groups.append(f'<div class="group" aria-labelledby="{gid}"><h2 id="{gid}" class="grouph">{esc(gname)}</h2>{secs}</div>')
-    pages = "".join(page_section_html(i, t, p, data) for i, t, p in PAGE_SECTIONS if i != "compare")
+    pages = "".join(page_section_html(i, t, p, data) for i, t, p in PAGE_SECTIONS if i not in ("compare", "country-compare"))
     css = (ROOT / "web" / "style.css").read_text()
     js = (ROOT / "web" / "app.js").read_text()
     doc = f'''<!DOCTYPE html>
@@ -599,12 +695,12 @@ def build(data_dir: Path = ROOT / "data", out: Path = ROOT / "site" / "index.htm
 <h1>Economic Indicators</h1>{status}
 <div class="search" role="search"><label for="q">Find an indicator</label>
 <input id="q" type="search" placeholder="e.g., inflation, jobs, GDP" autocomplete="off">
-<a class="cmp-link" href="#compare">Compare indicators</a></div>
+<a class="cmp-link" href="#compare">Compare indicators</a> <a class="cmp-link" href="#country-compare">Compare countries</a></div>
 </div></header>
 <nav id="contents" class="toc wrap" aria-label="Table of contents"><h2>Contents</h2>
 <p id="q-none" class="soon" hidden>No indicator matches that search.</p>
 <div class="tocgrid">{toc_html()}</div></nav>
-<main id="main" class="wrap">{compare_html()}{"".join(groups)}{pages}</main>
+<main id="main" class="wrap">{compare_html()}{country_compare_html(data.intl)}{"".join(groups)}{pages}</main>
 <footer class="wrap foot"><p>Data: FRED, Federal Reserve Bank of St. Louis, and the agencies cited in each section.
 This page is not produced by any of those agencies.</p></footer>
 <script>{js}</script></body></html>
@@ -612,6 +708,7 @@ This page is not produced by any of those agencies.</p></footer>
     out.parent.mkdir(exist_ok=True)
     out.write_text(doc)
     (out.parent / "series.json").write_text(json.dumps(series_json(data), separators=(",", ":")))
+    copy_intl(data_dir, out.parent)
     return out
 
 

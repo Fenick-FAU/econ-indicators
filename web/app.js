@@ -51,13 +51,34 @@
     pct2: function (v) { return neg(v, function (x) { return x.toFixed(2) + "%"; }); },
     usd_tril: function (v) { return "$" + num(v / 1000, 2) + " trillion"; },
     index1: function (v) { return num(v, 1); },
-    index3: function (v) { return num(v, 3); }
+    index3: function (v) { return num(v, 3); },
+    usd0: function (v) { return neg(v, function (x) { return "$" + num(x, 0); }); },
+    usd_big: function (v) { return neg(v, function (x) { return "$" + bigWords(x); }); },
+    big: function (v) { return neg(v, bigWords); },
+    num1: function (v) { return neg(v, function (x) { return num(x, 1); }); },
+    num2: function (v) { return neg(v, function (x) { return num(x, x >= 100 ? 0 : 2); }); }
   };
+  function bigWords(x) {
+    if (x >= 1e12) return num(x / 1e12, 2) + " trillion";
+    if (x >= 1e9) return num(x / 1e9, 1) + " billion";
+    if (x >= 1e6) return num(x / 1e6, 1) + " million";
+    return num(x, 0);
+  }
+  function compact(x) {
+    function p3(v) { return String(+v.toPrecision(3)); }
+    if (x >= 1e12) return p3(x / 1e12) + "T";
+    if (x >= 1e9) return p3(x / 1e9) + "B";
+    if (x >= 1e6) return p3(x / 1e6) + "M";
+    if (x >= 1e3) return p3(x / 1e3) + "K";
+    return p3(x);
+  }
   function g(v) { return String(+v.toPrecision(6)); }
   function axisFmt(fmt, v) {
     if (v < 0) return "\u2212" + axisFmt(fmt, -v);
     if (fmt.indexOf("pct") === 0) return g(v) + "%";
     if (fmt === "usd_tril") return "$" + g(v / 1000) + "T";
+    if (fmt === "usd0" || fmt === "usd_big") return "$" + compact(v);
+    if (fmt === "big") return compact(v);
     return g(v);
   }
   function fmtDate(iso, f) {
@@ -110,7 +131,7 @@
       var vals = [];
       pan.series.forEach(function (s) {
         s.w = s.p.filter(function (o) { return o[0] >= start && o[0] <= end; });
-        s.w.forEach(function (o) { vals.push(o[1]); });
+        if (!s.ctx) s.w.forEach(function (o) { vals.push(o[1]); });  // gray context lines don't set the scale
       });
       if (!vals.length) { top += PH + HEAD + GAP; return; }
       var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
@@ -118,6 +139,13 @@
       var ticks = niceTicks(lo, hi, narrow ? 4 : 5), ya = ticks[0], yb = ticks[ticks.length - 1];
       function Y(v) { return y0top + (1 - (v - ya) / (yb - ya)) * PH; }
       if (HEAD) parts.push('<text class="phead" x="' + ML + '" y="' + (top + 12) + '">' + esc(pan.unitLabel) + "</text>");
+      var clipId = "clip" + (++clipSeq);
+      parts.push('<clipPath id="' + clipId + '"><rect x="' + ML + '" y="' + y0top + '" width="' + (Wd - ML - MR) + '" height="' + PH + '"/></clipPath>');
+      if (opts.proj && opts.proj <= end) {  // shaded zone for projections (e.g., IMF forecasts)
+        var px = Math.max(X(opts.proj < start ? start : opts.proj), ML);
+        parts.push('<rect class="projband" x="' + px.toFixed(1) + '" y="' + y0top + '" width="' + (Wd - MR - px).toFixed(1) + '" height="' + PH + '"/>');
+        parts.push('<text class="projlab" x="' + (px + 4).toFixed(1) + '" y="' + (y0top + 13) + '">Projections</text>');
+      }
       rec.forEach(function (sp) {
         if (sp[1] < start || sp[0] > end) return;
         var xa = Math.max(X(sp[0] < start ? start : sp[0]), ML), xb = X(sp[1] > end ? end : sp[1]);
@@ -130,27 +158,48 @@
       });
       // lines + end labels (pushed apart)
       var ends = [];
-      pan.series.forEach(function (s) {
-        if (!s.w.length) return;
+      function pathOf(list, f) {
         var d = "", prev = null;
-        s.w.forEach(function (o) {
+        list.forEach(function (o) {
           // break the line across gaps (e.g., a missing month)
-          var gap = prev && (t(o[0]) - t(prev[0])) > { d: 10, m: 40, q: 100, a: 400, fy: 460 }[s.f] * 864e5;
+          var gap = prev && (t(o[0]) - t(prev[0])) > { d: 10, m: 40, q: 100, a: 400, fy: 460 }[f] * 864e5;
           d += (d && !gap ? "L" : "M") + X(o[0]).toFixed(1) + "," + Y(o[1]).toFixed(1);
           prev = o;
         });
-        parts.push('<path class="ln ' + s.cls + '" d="' + d + '"' + (s.dash ? ' stroke-dasharray="' + s.dash + '"' : "") + "/>");
+        return d;
+      }
+      pan.series.filter(function (s) { return s.ctx; }).forEach(function (s) {
+        if (s.w.length) parts.push('<path class="ln ctx" clip-path="url(#' + clipId + ')" d="' + pathOf(s.w, s.f) + '"/>');
+      });
+      pan.series.forEach(function (s) {
+        if (!s.w.length || s.ctx) return;
+        var act = opts.proj ? s.w.filter(function (o) { return o[0] < opts.proj; }) : s.w;
+        var fut = opts.proj ? s.w.filter(function (o) { return o[0] >= opts.proj; }) : [];
+        if (fut.length && act.length) fut.unshift(act[act.length - 1]);
+        var d = pathOf(act, s.f);
+        if (d) parts.push('<path class="ln ' + s.cls + '" d="' + d + '"' + (s.dash ? ' stroke-dasharray="' + s.dash + '"' : "") + "/>");
+        if (fut.length) parts.push('<path class="ln proj ' + s.cls + '" d="' + pathOf(fut, s.f) + '" stroke-dasharray="3 3"/>');
         var last = s.w[s.w.length - 1];
         parts.push('<circle class="dot ' + s.cls + '" cx="' + X(last[0]).toFixed(1) + '" cy="' + Y(last[1]).toFixed(1) + '" r="3.5"/>');
         ends.push({ y: Y(last[1]), v: endFmt(s.fmt || pan.fmt, last[1], narrow || multi), n: multi ? s.short || s.n : "" });
-        hov.push({ s: s, fmt: s.fmt || pan.fmt, X: X, Y: Y });
+        hov.push({ s: s, fmt: s.fmt || pan.fmt, X: X, Y: Y, proj: opts.proj });
         desc.push(s.n + ": latest " + FMT[s.fmt || pan.fmt](last[1]) + " (" + fmtDate(last[0], s.f) + ")");
       });
       var block = multi ? 28 : 15, prevY = null;
-      ends.sort(function (a, b) { return a.y - b.y; }).forEach(function (e) {
+      ends.sort(function (a, b) { return a.y - b.y; });
+      ends.forEach(function (e) {
         var y = e.y - (block - 15) / 2;
         if (prevY !== null && y < prevY + block) y = prevY + block;
-        prevY = y;
+        prevY = y; e.ly = y;
+      });
+      // if the stack runs below the panel, slide it up (keeping order and spacing)
+      var limit = y0top + PH - block + 8, next = Infinity;
+      for (var ei = ends.length - 1; ei >= 0; ei--) {
+        ends[ei].ly = Math.min(ends[ei].ly, limit, next - block);
+        next = ends[ei].ly;
+      }
+      ends.forEach(function (e) {
+        var y = e.ly;
         var lab = '<text class="endlab" x="' + (Wd - MR + 8) + '" y="' + (y + 4).toFixed(1) + '">' + esc(e.v);
         if (e.n) lab += '<tspan class="endname" x="' + (Wd - MR + 8) + '" dy="13">' + esc(trim(e.n, narrow ? 11 : 18)) + "</tspan>";
         parts.push(lab + "</text>");
@@ -166,14 +215,21 @@
       if (iso < start) continue;
       parts.push('<text class="ax" x="' + X(iso).toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle">' + yr + "</text>");
     }
-    var label = (opts.title || "Chart") + ", " + fmtDate(start, "m") + " to " + fmtDate(end, "m") + ". " + desc.join("; ") + ". Shaded bands mark recessions.";
+    var label = (opts.title || "Chart") + ", " + fmtDate(start, opts.f || "m") + " to " + fmtDate(end, opts.f || "m") + ". " + desc.join("; ") +
+      (rec.length ? ". Shaded bands mark recessions." : ".") + (opts.proj ? " Values from " + opts.proj.slice(0, 4) + " on are projections." : "");
     plot.innerHTML = '<svg viewBox="0 0 ' + Wd + " " + H + '" width="' + Wd + '" height="' + H + '" role="img" aria-label="' + esc(label) + '">' +
       parts.join("") + '<line class="xhair" x1="0" x2="0" y1="' + MT + '" y2="' + (H - MB) + '" visibility="hidden"/>' +
       '<rect class="hit" x="' + ML + '" y="' + MT + '" width="' + (Wd - ML - MR) + '" height="' + (H - MT - MB) + '"/></svg><div class="tip" hidden></div>';
     hover(plot, hov);
   }
   // End labels: compact dollars ("$33.06T") where space is tight; tooltip and table keep the full form.
-  function endFmt(fmt, v, tight) { return tight && fmt === "usd_tril" ? "$" + num(v / 1000, 2) + "T" : FMT[fmt](v); }
+  function endFmt(fmt, v, tight) {
+    if (tight && fmt === "usd_tril") return "$" + num(v / 1000, 2) + "T";
+    if (tight && (fmt === "usd_big" || fmt === "big")) return (v < 0 ? "\u2212" : "") + (fmt === "big" ? "" : "$") + compact(Math.abs(v));
+    if (tight && fmt === "usd0") return "$" + compact(v);
+    return FMT[fmt](v);
+  }
+  var clipSeq = 0;
   function trim(s, n) { return s.length > n ? s.slice(0, n - 1) + "\u2026" : s; }
 
   function hover(plot, hov) {
@@ -191,7 +247,10 @@
         var best = null, bd = Infinity;
         h.s.w.forEach(function (o) { var dd = Math.abs(h.X(o[0]) - x); if (dd < bd) { bd = dd; best = o; } });
         if (!best) return;
-        if (hx === null) { hx = h.X(best[0]); lines.push("<strong>" + fmtDate(best[0], h.s.f) + "</strong>"); }
+        if (hx === null) {
+          hx = h.X(best[0]);
+          lines.push("<strong>" + fmtDate(best[0], h.s.f) + (h.proj && best[0] >= h.proj ? " (projection)" : "") + "</strong>");
+        }
         dots[i].setAttribute("cx", h.X(best[0])); dots[i].setAttribute("cy", h.Y(best[1]));
         dots[i].setAttribute("visibility", "visible");
         lines.push((hov.length > 1 ? esc(h.s.short || h.s.n) + ": " : "") + FMT[h.fmt](best[1]));
@@ -668,5 +727,241 @@
     }
     render();
     onResize(render);
+  }
+  // ------------------------------------------------------------------ country comparison
+  var ccRoot = document.querySelector("#country-compare .cc");
+  if (ccRoot) setupCountries(ccRoot);
+
+  function setupCountries(root) {
+    var IDX = JSON.parse(document.querySelector("#country-compare .ccindex").textContent);
+    var MAX = 8, DASH = [null, "7 3", "2 3", "10 3 2 3", null, "7 3", "2 3", "10 3 2 3"];
+    var C = IDX.countries, SETS = IDX.sets;
+    var QUICK = {
+      "default": IDX["default"], g7: ["USA", "CAN", "GBR", "DEU", "FRA", "ITA", "JPN"],
+      brics: ["BRA", "RUS", "IND", "CHN", "ZAF"], americas: ["USA", "CAN", "MEX", "BRA", "ARG"],
+      europe: ["DEU", "FRA", "ITA", "ESP", "GBR", "EMU"], world: ["WLD", "OED", "EMU", "ADVEC", "OEMDC", "USA"], clear: []
+    };
+    var sel = root.querySelector(".cc-ind"), chips = root.querySelector(".cc-chips"), add = root.querySelector(".cc-add");
+    var dl = document.getElementById("cc-list"), msg = root.querySelector(".cc-msg"), ctxBox = root.querySelector(".cc-ctx");
+    var fig = root.querySelector(".cc-chart"), plot = fig.querySelector(".plot"), legend = fig.querySelector(".legend");
+    var title = fig.querySelector(".cc-title"), cap = fig.querySelector(".rangecap"), note = fig.querySelector(".cc-note");
+    var barTitle = root.querySelector(".cc-bartitle"), barPlot = root.querySelector(".cc-barplot"), yearSel = root.querySelector(".cc-year");
+    var about = root.querySelector(".cc-about"), table = root.querySelector(".cc-table");
+    var params = new URLSearchParams(location.search);
+    var key = SETS[params.get("ind")] ? params.get("ind") : (SETS["gdp-growth"] ? "gdp-growth" : Object.keys(SETS)[0]);
+    var picked = (params.get("c") || IDX["default"].join(",")).split(",").filter(function (c) { return C[c]; }).slice(0, MAX);
+    var slots = {};
+    picked.forEach(function (c, i) { slots[c] = i; });
+    var state = { mode: "50", from: 0, to: 0 }, barYear = null, cache = {}, ds = null, range = null;
+    if (params.get("from")) state = { mode: "custom", from: +params.get("from"), to: +(params.get("to") || 9999) };
+    sel.value = key;
+
+    // country list for the "add" box: countries A-Z, then groups
+    var names = Object.keys(C).map(function (k) { return [k, C[k].name, C[k].agg]; })
+      .sort(function (a, b) { return (a[2] - b[2]) || a[1].localeCompare(b[1]); });
+    dl.innerHTML = names.map(function (n) { return '<option value="' + esc(n[1]) + '">'; }).join("");
+    function codeFor(name) {
+      var hit = names.filter(function (n) { return n[1].toLowerCase() === name.trim().toLowerCase(); })[0];
+      return hit ? hit[0] : null;
+    }
+    function freeSlot() {
+      var used = picked.map(function (c) { return slots[c]; });
+      for (var i = 0; i < MAX; i++) if (used.indexOf(i) < 0) return i;
+      return 0;
+    }
+    function addCountry(code) {
+      if (!code || picked.indexOf(code) >= 0) return;
+      if (picked.length >= MAX) { msg.textContent = "Up to " + MAX + " countries can be highlighted. Remove one first."; return; }
+      slots[code] = freeSlot(); picked.push(code); msg.textContent = ""; render();
+    }
+    add.addEventListener("change", function () { var c = codeFor(add.value); if (c) { addCountry(c); add.value = ""; } });
+    add.addEventListener("keydown", function (e) {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      var c = codeFor(add.value) || (names.filter(function (n) { return n[1].toLowerCase().indexOf(add.value.trim().toLowerCase()) === 0; })[0] || [])[0];
+      if (c) { addCountry(c); add.value = ""; } else msg.textContent = "No country or group by that name.";
+    });
+    chips.addEventListener("click", function (e) {
+      var b = e.target.closest("button[data-c]");
+      if (!b) return;
+      picked = picked.filter(function (c) { return c !== b.getAttribute("data-c"); });
+      render();
+    });
+    root.querySelector(".cc-quick").addEventListener("click", function (e) {
+      var b = e.target.closest("button[data-set]");
+      if (!b) return;
+      picked = QUICK[b.getAttribute("data-set")].filter(function (c) { return C[c]; }).slice(0, MAX);
+      slots = {}; picked.forEach(function (c, i) { slots[c] = i; });
+      msg.textContent = ""; render();
+    });
+    ctxBox.addEventListener("change", render);
+    sel.addEventListener("change", function () { key = sel.value; barYear = null; load(); });
+    yearSel.addEventListener("change", function () { barYear = +yearSel.value; bars(); });
+    root.querySelector(".copylink").addEventListener("click", function () {
+      var done = root.querySelector(".copied");
+      (navigator.clipboard ? navigator.clipboard.writeText(location.href) : Promise.reject())
+        .then(function () { done.textContent = "Link copied."; })
+        .catch(function () { done.textContent = "Copy this address: " + location.href; });
+    });
+
+    function load() {
+      title.textContent = "Loading\u2026";
+      if (cache[key]) { ds = cache[key]; ready(); return; }
+      fetch("intl/" + key + ".json", { cache: "no-cache" }).then(function (r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      }).then(function (j) { cache[key] = j; ds = j; ready(); })
+        .catch(function () { title.textContent = "This data could not be loaded. Try reloading the page."; });
+    }
+    function ready() {
+      var s = SETS[key];
+      var maxY = s.last, minY = s.first;
+      if (state.mode !== "custom") {
+        state.to = maxY;
+        state.from = state.mode === "max" ? minY : Math.max(minY, maxY - (+state.mode));
+      } else {
+        state.from = Math.max(minY, Math.min(state.from, maxY)); state.to = Math.min(maxY, Math.max(state.to, state.from));
+      }
+      if (!range) range = setupRange(fig, minY, maxY, state, render);
+      else range.setYears(minY, maxY);
+      aboutHtml();
+      render();
+    }
+    function iso(y) { return y + "-07-01"; }
+    function pts(code) {
+      return (ds.data[code] || []).map(function (p) { return [iso(p[0]), p[1]]; });
+    }
+    function updateUrl() {
+      var p = new URLSearchParams(location.search);
+      p.set("ind", key); p.set("c", picked.join(","));
+      p["delete"]("from"); p["delete"]("to");
+      if (state.mode === "custom") { p.set("from", state.from); p.set("to", state.to); }
+      history.replaceState(null, "", location.pathname + "?" + p.toString() + "#country-compare");
+    }
+
+    function render() {
+      if (!ds) return;
+      var s = SETS[key];
+      updateUrl();
+      chips.innerHTML = picked.map(function (c) {
+        return '<li><span class="key c' + slots[c] + (DASH[slots[c]] ? " dashed" : "") + '" aria-hidden="true"></span>' + esc(C[c].name) +
+          ' <button type="button" data-c="' + c + '" aria-label="Remove ' + esc(C[c].name) + '">\u00d7</button></li>';
+      }).join("");
+      var missing = picked.filter(function (c) { return !(ds.data[c] || []).length; });
+      title.textContent = s.short;
+      var start = iso(state.from), end = iso(state.to);
+      if (state.from === s.first) start = s.first + "-01-01";
+      cap.textContent = "(" + state.from + "\u2013" + state.to + ")";
+      var series = [];
+      if (ctxBox.checked) {
+        IDX.featured.forEach(function (c) {
+          if (picked.indexOf(c) < 0 && C[c] && ds.data[c]) series.push({ n: C[c].name, f: "a", p: pts(c), ctx: true });
+        });
+      }
+      picked.forEach(function (c) {
+        if (ds.data[c]) series.push({ n: C[c].name, short: C[c].name, f: "a", p: pts(c), cls: "c" + slots[c], dash: DASH[slots[c]] });
+      });
+      legend.innerHTML = picked.filter(function (c) { return ds.data[c]; }).map(function (c) {
+        return '<li><span class="key c' + slots[c] + (DASH[slots[c]] ? " dashed" : "") + '" aria-hidden="true"></span>' + esc(C[c].name) + "</li>";
+      }).join("") + (ctxBox.checked ? '<li><span class="key ctxkey" aria-hidden="true"></span>Other featured countries</li>' : "");
+      var proj = ds.projection_from ? ds.projection_from + "-01-01" : null;
+      if (series.some(function (x) { return !x.ctx; })) {
+        draw(plot, [{ fmt: s.fmt, zero: s.unit === "percent" || s.unit === "pct-gdp", series: series }], [], start, end,
+          { title: s.short, proj: proj, f: "a" });
+      } else {
+        plot.innerHTML = '<p class="soon">Pick at least one country with data for this measure.</p>';
+      }
+      var notes = [];
+      if (missing.length) notes.push("No data for " + missing.map(function (c) { return C[c].name; }).join(", ") + " in this source.");
+      if (proj) notes.push("Dashed lines in the shaded area are IMF projections, not actual data.");
+      if (s.own) notes.push("Each country uses its own currency, so compare changes over time, not levels across countries.");
+      notes.push("Source: " + ds.source + ".");
+      note.textContent = notes.join(" ");
+      bars(); tableHtml();
+    }
+
+    // bar chart: every featured country plus the picked ones, for one year
+    function bars() {
+      var s = SETS[key];
+      var years = {};
+      Object.keys(ds.data).forEach(function (c) { ds.data[c].forEach(function (p) { years[p[0]] = (years[p[0]] || 0) + 1; }); });
+      var ys = Object.keys(years).map(Number).sort(function (a, b) { return b - a; });
+      var lastActual = ys.filter(function (y) { return !ds.projection_from || y < ds.projection_from; })
+        .filter(function (y) { return years[y] >= Math.min(20, ds.data && Object.keys(ds.data).length / 3); })[0] || ys[0];
+      if (barYear === null || ys.indexOf(barYear) < 0) barYear = lastActual;
+      yearSel.innerHTML = ys.map(function (y) {
+        return '<option value="' + y + '">' + y + (ds.projection_from && y >= ds.projection_from ? " (projection)" : "") + "</option>";
+      }).join("");
+      yearSel.value = String(barYear);
+      var codes = IDX.featured.concat(picked.filter(function (c) { return IDX.featured.indexOf(c) < 0; }));
+      var rows = codes.map(function (c) {
+        var p = (ds.data[c] || []).filter(function (q) { return q[0] === barYear; })[0];
+        return p ? { c: c, v: p[1] } : null;
+      }).filter(Boolean).sort(function (a, b) { return b.v - a.v; });
+      var isProj = ds.projection_from && barYear >= ds.projection_from;
+      barTitle.textContent = s.short + ", " + barYear + (isProj ? " (IMF projection)" : "") + ": featured countries";
+      if (!rows.length) { barPlot.innerHTML = '<p class="soon">No data for these countries in ' + barYear + ".</p>"; return; }
+      var W = Math.max(300, barPlot.clientWidth || 600), narrow = W < 520, LW = narrow ? 110 : 170, VW = narrow ? 70 : 96;
+      var RH = 22, H = rows.length * RH + 8;
+      var lo = Math.min(0, Math.min.apply(null, rows.map(function (r) { return r.v; })));
+      var hi = Math.max(0, Math.max.apply(null, rows.map(function (r) { return r.v; })));
+      if (hi === lo) hi = lo + 1;
+      function X(v) { return LW + (v - lo) / (hi - lo) * (W - LW - VW); }
+      var out = ['<line class="zero" x1="' + X(0) + '" x2="' + X(0) + '" y1="0" y2="' + H + '"/>'];
+      rows.forEach(function (r, i) {
+        var y = 4 + i * RH, x0 = X(Math.min(0, r.v)), x1 = X(Math.max(0, r.v));
+        var hl = picked.indexOf(r.c) >= 0;
+        out.push('<text class="bar-lab' + (hl ? " hl" : "") + '" x="' + (LW - 6) + '" y="' + (y + 14) + '" text-anchor="end">' + esc(trim(C[r.c].name, narrow ? 15 : 24)) + "</text>");
+        out.push('<rect class="bar ' + (hl ? "c" + slots[r.c] : "ctxbar") + (isProj ? " projbar" : "") + '" x="' + x0.toFixed(1) + '" y="' + (y + 3) + '" width="' + Math.max(x1 - x0, 1).toFixed(1) + '" height="' + (RH - 7) + '"><title>' +
+          esc(C[r.c].name + ": " + FMT[s.fmt](r.v)) + "</title></rect>");
+        out.push('<text class="bar-val" x="' + (x1 + 5).toFixed(1) + '" y="' + (y + 14) + '">' + esc(endFmt(s.fmt, r.v, true)) + "</text>");
+      });
+      barPlot.innerHTML = '<svg viewBox="0 0 ' + W + " " + H + '" width="' + W + '" height="' + H + '" role="img" aria-label="' +
+        esc(barTitle.textContent + ". " + rows.map(function (r) { return C[r.c].name + " " + FMT[s.fmt](r.v); }).join("; ")) + '">' + out.join("") + "</svg>";
+    }
+
+    // table: featured + picked countries, latest actual value and 10, 25 and 50 years earlier
+    function tableHtml() {
+      var s = SETS[key];
+      var codes = IDX.featured.concat(picked.filter(function (c) { return IDX.featured.indexOf(c) < 0; }));
+      var lastA = s.last;
+      if (ds.projection_from) lastA = Math.min(lastA, ds.projection_from - 1);
+      var cols = [lastA, lastA - 10, lastA - 25, lastA - 50].filter(function (y) { return y >= s.first; });
+      if (ds.projection_from && s.last >= ds.projection_from) cols.unshift(s.last);
+      function val(c, y) {
+        var p = (ds.data[c] || []).filter(function (q) { return q[0] === y; })[0];
+        return p ? FMT[s.fmt](p[1]) : "\u2014";
+      }
+      table.innerHTML = "<caption>" + esc(s.short) + "</caption><thead><tr><th scope='col'>Country or group</th>" +
+        cols.map(function (y) { return "<th scope='col'>" + y + (ds.projection_from && y >= ds.projection_from ? " (projection)" : "") + "</th>"; }).join("") +
+        "</tr></thead><tbody>" + codes.filter(function (c) { return C[c]; }).map(function (c) {
+          return "<tr><th scope='row'>" + esc(C[c].name) + "</th>" + cols.map(function (y) { return "<td>" + val(c, y) + "</td>"; }).join("") + "</tr>";
+        }).join("") + "</tbody>";
+    }
+
+    // the producer's own definition, verbatim, with source and attribution
+    function aboutHtml() {
+      var s = SETS[key];
+      var def = ds.definition || "";
+      about.innerHTML = '<h3 class="cc-h">About this measure</h3>' +
+        "<p><strong>" + esc(ds.name) + "</strong>" + (ds.unit_text ? " (" + esc(ds.unit_text) + ")" : "") + "</p>" +
+        (def ? '<blockquote class="cc-def"><p>' + esc(def) + "</p><footer>Definition: " +
+          (s.src === "wb" ? "World Bank, World Development Indicators" : "International Monetary Fund") + "</footer></blockquote>" : "") +
+        (s.src === "wb" && ds.organization ? '<p class="vs">The World Bank lists the data’s sources as: ' + esc(ds.organization) + "</p>" : "") +
+        (ds.projection_from ? "<p><strong>Projections:</strong> this is an IMF World Economic Outlook series. Values for " + ds.projection_from +
+          " and later are IMF forecasts and are labeled as projections on this page.</p>" : "") +
+        "<p>Read the definition above before comparing levels across countries. " +
+        (s.src === "wb" ? 'The World Bank notes that historical data “may change with each database update” <a href="https://datahelpdesk.worldbank.org/knowledgebase/articles/114939-how-are-revisions-managed">(World Bank Data Help Desk)</a>.' : "") + "</p>" +
+        '<p class="sources">Source: <a href="' + esc(ds.source_url) + '">' + esc(ds.source) + "</a>" +
+        (ds.updated ? ", updated " + esc(ds.updated) : "") + ". " + (s.src === "wb" ? "License: CC BY 4.0." : "Used under the IMF’s terms for data, with attribution.") + "</p>";
+    }
+
+    function start() { load(); onResize(render); }
+    if ("IntersectionObserver" in window && location.hash !== "#country-compare" && !params.get("ind")) {
+      var io = new IntersectionObserver(function (es) {
+        if (es.some(function (e) { return e.isIntersecting; })) { io.disconnect(); start(); }
+      }, { rootMargin: "400px" });
+      io.observe(root);
+    } else start();
   }
 })();
