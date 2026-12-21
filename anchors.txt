@@ -11,6 +11,7 @@ contents
 release-calendar
 agencies
 about
+compare
 
 # Output and growth
 gdp

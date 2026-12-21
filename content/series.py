@@ -24,7 +24,3 @@ SERIES = {
     # Business cycle
     "USREC": {"freq": "m"},               # NBER-based recession indicator (chart shading)
 }
-
-# How many years of history to keep (10-year charts plus one extra year for
-# year-over-year changes at the start of the chart).
-HISTORY_YEARS = 11

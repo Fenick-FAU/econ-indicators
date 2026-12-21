@@ -121,7 +121,7 @@ DETAILS["gdp"] = {
     "fred": ["GDP"],
     "numbers": [{"label": "Nominal GDP (seasonally adjusted annual rate)", "series": "GDP",
                  "fmt": "usd_tril", "change": "pct"}],
-    "chart": {"title": "Nominal GDP, last 10 years", "fmt": "usd_tril",
+    "chart": {"title": "Nominal GDP", "fmt": "usd_tril",
               "series": [{"id": "GDP", "label": "Nominal GDP"}],
               "note": "Quarterly, seasonally adjusted annual rate, current dollars."},
     "what": {
@@ -145,7 +145,7 @@ DETAILS["real-gdp"] = {
     "fred": ["GDPC1"],
     "numbers": [{"label": "Real GDP (chained 2017 dollars, annual rate)", "series": "GDPC1",
                  "fmt": "usd_tril", "change": "pct"}],
-    "chart": {"title": "Real GDP, last 10 years", "fmt": "usd_tril",
+    "chart": {"title": "Real GDP", "fmt": "usd_tril",
               "series": [{"id": "GDPC1", "label": "Real GDP"}],
               "note": "Quarterly, seasonally adjusted annual rate, chained 2017 dollars."},
     "what": {
@@ -170,7 +170,7 @@ DETAILS["gdp-growth"] = {
         {"label": "Real GDP growth (quarterly, annual rate)", "series": "A191RL1Q225SBEA", "fmt": "pct1", "change": "pp"},
         {"label": "Real GDP growth over the past year", "series": "GDPC1", "transform": "yoy", "fmt": "pct1", "change": "pp"},
     ],
-    "chart": {"title": "Real GDP growth, last 10 years", "fmt": "pct1", "zero": True,
+    "chart": {"title": "Real GDP growth", "fmt": "pct1", "zero": True,
               "series": [{"id": "A191RL1Q225SBEA", "label": "Quarterly, annual rate"},
                          {"id": "GDPC1", "transform": "yoy", "label": "Past 4 quarters"}],
               "note": "Percent change in real GDP. The 2020 pandemic swings are off the usual scale."},
@@ -194,7 +194,7 @@ DETAILS["gdp-growth"] = {
 DETAILS["unemployment-rate"] = {
     "fred": ["UNRATE"],
     "numbers": [{"label": "Unemployment rate (U-3), seasonally adjusted", "series": "UNRATE", "fmt": "pct1", "change": "pp"}],
-    "chart": {"title": "Unemployment rate, last 10 years", "fmt": "pct1", "zero": True,
+    "chart": {"title": "Unemployment rate", "fmt": "pct1", "zero": True,
               "series": [{"id": "UNRATE", "label": "Unemployment rate"}],
               "note": "Monthly, seasonally adjusted. October 2025 is missing: no estimate was published for that month."},
     "what": {
@@ -298,7 +298,7 @@ DETAILS["cpi"] = {
         {"label": "CPI-U index level, seasonally adjusted (1982–84 = 100)", "series": "CPIAUCSL",
          "fmt": "index3", "change": "pct"},
     ],
-    "chart": {"title": "CPI inflation (12-month change), last 10 years", "fmt": "pct1", "zero": True,
+    "chart": {"title": "CPI inflation (12-month change)", "fmt": "pct1", "zero": True,
               "series": [{"id": "CPIAUCNS", "transform": "yoy", "label": "CPI inflation"}],
               "note": "Percent change from 12 months earlier in the CPI for All Urban Consumers (CPI-U), all items. "
                       "Gaps mean no index was published for that month."},
@@ -355,7 +355,7 @@ DETAILS["pce-inflation"] = {
          "transform": "yoy", "fmt": "pct1", "change": "pp"},
         {"label": "PCE price index level (2017 = 100)", "series": "PCEPI", "fmt": "index3", "change": "pct"},
     ],
-    "chart": {"title": "PCE inflation (12-month change), last 10 years", "fmt": "pct1", "zero": True,
+    "chart": {"title": "PCE inflation (12-month change)", "fmt": "pct1", "zero": True,
               "series": [{"id": "PCEPI", "transform": "yoy", "label": "PCE"},
                          {"id": "PCEPILFE", "transform": "yoy", "label": "Core PCE"}],
               "note": "Percent change from 12 months earlier. The Fed’s inflation goal is 2% on this measure."},
@@ -450,7 +450,7 @@ DETAILS["fed-funds-rate"] = {
         {"label": "Effective federal funds rate (daily)", "series": "DFF", "fmt": "pct2", "change": "pp"},
         {"type": "range", "label": "FOMC target range", "lower": "DFEDTARL", "upper": "DFEDTARU"},
     ],
-    "chart": {"title": "Effective federal funds rate, last 10 years", "fmt": "pct2", "zero": True,
+    "chart": {"title": "Effective federal funds rate", "fmt": "pct2", "zero": True,
               "series": [{"id": "FEDFUNDS", "label": "Effective federal funds rate"}],
               "note": "Monthly average of the daily rate."},
     "what": {

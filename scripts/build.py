@@ -24,6 +24,7 @@ from content.catalog import GROUPS, PAGE_SECTIONS  # noqa: E402
 from content.details import DETAILS  # noqa: E402
 from content.sources import SOURCES  # noqa: E402
 from content.series import SERIES  # noqa: E402
+from content.metrics import EARLIEST, METRICS, UNITS, metric_for  # noqa: E402
 
 ET = ZoneInfo("America/New_York")
 esc = html.escape
@@ -143,13 +144,13 @@ def numbers_html(sec_id: str, spec: dict, data: Data, run_at: str | None) -> str
         if not r:
             continue
         if "note" in r:
-            prior_cell, year_cell = f'<td colspan="2">{esc(r["note"])}</td>', ""
+            prior_cell, year_cell = f'<td colspan="2" data-label="Change">{esc(r["note"])}</td>', ""
         else:
-            prior_cell = f'<td>{esc(r["prior"][0])} <span class="vs">vs. {esc(r["prior"][1])}</span></td>'
-            year_cell = (f'<td>{esc(r["year"][0])} <span class="vs">vs. {esc(r["year"][1])}</span></td>'
-                         if r["year"] else '<td><span class="vs">n/a</span></td>')
-        body.append(f'<tr><th scope="row">{esc(r["label"])}</th><td class="num">{esc(r["value"])}</td>'
-                    f'<td>{esc(r["date"])}</td>{prior_cell}{year_cell}</tr>')
+            prior_cell = f'<td data-label="From prior period">{esc(r["prior"][0])} <span class="vs">vs. {esc(r["prior"][1])}</span></td>'
+            year_cell = (f'<td data-label="From a year ago">{esc(r["year"][0])} <span class="vs">vs. {esc(r["year"][1])}</span></td>'
+                         if r["year"] else '<td data-label="From a year ago"><span class="vs">n/a</span></td>')
+        body.append(f'<tr><th scope="row">{esc(r["label"])}</th><td class="num" data-label="Latest">{esc(r["value"])}</td>'
+                    f'<td data-label="Period">{esc(r["date"])}</td>{prior_cell}{year_cell}</tr>')
     # stale-data note
     stale = ""
     fetched = [r["fetched_at"] for r in rows if r and r.get("fetched_at")]
@@ -163,6 +164,9 @@ def numbers_html(sec_id: str, spec: dict, data: Data, run_at: str | None) -> str
         nxt = (f'<p class="next"><strong>Next scheduled release:</strong> '
                f'{esc(fmt_long_date(rel["next_release"]))} '
                f'<span class="vs">({esc(rel.get("release_name") or "")}, per FRED’s release calendar)</span></p>')
+    elif rel.get("release_name"):
+        nxt = (f'<p class="next"><strong>Next scheduled release:</strong> date not yet posted on FRED’s calendar '
+               f'<span class="vs">({esc(rel["release_name"])})</span></p>')
     return f'''<div class="headline"><span class="big">{esc(head["value"])}</span>
 <span class="hl-label">{esc(head["label"])}, {esc(head["date"])}</span></div>
 <div class="tablewrap"><table class="numbers">
@@ -178,38 +182,43 @@ W, H = 680, 240
 ML, MR, MT, MB = 52, 96, 14, 28
 
 
-def recession_spans(data: Data) -> list[tuple[str, str]]:
+def recession_spans(data: Data) -> list[list[str]]:
     spans, start = [], None
-    obs = data.obs("USREC")
-    for i, (date, v) in enumerate(obs):
+    obs = [o for o in data.obs("USREC") if o[0] >= EARLIEST]
+    for date, v in obs:
         if v >= 1 and start is None:
             start = date
         if v < 1 and start is not None:
-            spans.append((start, date))
+            spans.append([start, date])
             start = None
     if start is not None:
-        spans.append((start, obs[-1][0]))
+        spans.append([start, obs[-1][0]])
     return spans
 
 
-def chart_html(sec_id: str, spec: dict, data: Data) -> str:
-    c = spec.get("chart")
-    if not c:
-        return ""
-    lines = []
-    for s in c["series"]:
-        freq = SERIES[s["id"]]["freq"]
-        obs = transform(data.obs(s["id"]), s.get("transform"), freq)
+def metric_obs(key: str, data: Data) -> tuple[list, str]:
+    m = METRICS[key]
+    freq = SERIES[m["series"]]["freq"]
+    obs = transform(data.obs(m["series"]), m.get("transform"), freq)
+    return [[dd, round(v, 4)] for dd, v in obs if dd >= EARLIEST], freq
+
+
+def series_json(data: Data) -> dict:
+    """Full history for every metric; loaded by the page only when a reader widens a chart."""
+    out = {"rec": recession_spans(data), "units": UNITS, "metrics": {}}
+    for k, m in METRICS.items():
+        obs, freq = metric_obs(k, data)
         if obs:
-            lines.append((s, freq, obs))
-    if not lines:
-        return ""
-    end = max(d(o[-1][0]) for _, _, o in lines)
-    start = shift_years(end, -10)
-    lines = [(s, f, [o for o in obs if d(o[0]) >= start]) for s, f, obs in lines]
+            out["metrics"][k] = {"label": m["label"], "short": m["short"], "unit": m["unit"],
+                                 "fmt": m["fmt"], "freq": freq, "p": obs}
+    return out
+
+
+def static_svg(sec_id: str, title: str, lines: list, fmt: str, zero: bool, spans: list, start, end) -> str:
+    """No-JavaScript fallback picture of the default 10-year view."""
     vals = [v for _, _, obs in lines for _, v in obs]
     lo, hi = min(vals), max(vals)
-    if c.get("zero"):
+    if zero:
         lo = min(lo, 0)
     ticks = nice_ticks(lo, hi)
     y0, y1 = ticks[0], ticks[-1]
@@ -221,65 +230,45 @@ def chart_html(sec_id: str, spec: dict, data: Data) -> str:
     def Y(v):
         return MT + (1 - (v - y0) / (y1 - y0)) * (H - MT - MB)
 
-    fmt = c["fmt"]
     parts = []
-    # recession shading
-    for a, b in recession_spans(data):
+    for a, b in spans:
         if d(b) < start:
             continue
         xa, xb = max(X(a), ML), X(b)
-        parts.append(f'<rect class="rec" x="{xa:.1f}" y="{MT}" width="{max(xb - xa, 1.5):.1f}" '
-                     f'height="{H - MT - MB}"/>')
-    # grid + y labels
+        parts.append(f'<rect class="rec" x="{xa:.1f}" y="{MT}" width="{max(xb - xa, 1.5):.1f}" height="{H - MT - MB}"/>')
     for t in ticks:
         y = Y(t)
-        cls = "zero" if t == 0 else "grid"
-        parts.append(f'<line class="{cls}" x1="{ML}" x2="{W - MR}" y1="{y:.1f}" y2="{y:.1f}"/>')
+        parts.append(f'<line class="{"zero" if t == 0 else "grid"}" x1="{ML}" x2="{W - MR}" y1="{y:.1f}" y2="{y:.1f}"/>')
         parts.append(f'<text class="ax" x="{ML - 6}" y="{y + 4:.1f}" text-anchor="end">{esc(fmt_axis(t, fmt))}</text>')
-    # x labels: every other year
     for yr in range(start.year + 1, end.year + 1, 2):
-        x = X(f"{yr}-01-01")
-        parts.append(f'<text class="ax" x="{x:.1f}" y="{H - 8}" text-anchor="middle">{yr}</text>')
-    # lines
-    hover = []
-    multi = len(lines) > 1
-    block = 28 if multi else 15  # height of an end label (value, plus name when several lines)
+        parts.append(f'<text class="ax" x="{X(f"{yr}-01-01"):.1f}" y="{H - 8}" text-anchor="middle">{yr}</text>')
     for i, (s, freq, obs) in enumerate(lines):
         pts = " ".join(f"{X(dd):.1f},{Y(v):.1f}" for dd, v in obs)
         parts.append(f'<polyline class="ln s{i}" points="{pts}"/>')
-        parts.append(f'<circle class="dot s{i}" cx="{X(obs[-1][0]):.1f}" cy="{Y(obs[-1][1]):.1f}" r="3.5"/>')
-        hover.append({"n": s["label"], "p": [[round(X(dd), 1), round(Y(v), 1), fmt_date(dd, freq),
-                                              fmt_value(v, fmt)] for dd, v in obs]})
-    # end labels, pushed apart so they never overlap
-    order = sorted(range(len(lines)), key=lambda i: Y(lines[i][2][-1][1]))
-    ys, prev = {}, None
-    for i in order:
-        y = Y(lines[i][2][-1][1]) - (block - 15) / 2
-        if prev is not None and y < prev + block:
-            y = prev + block
-        ys[i] = prev = y
-    overflow = (prev + block) - (H - 4) if prev is not None else 0
-    for i, (s, freq, obs) in enumerate(lines):
-        ly = ys[i] - max(overflow, 0)
-        name = f'<tspan class="endname" x="{W - MR + 8}" dy="13">{esc(s["label"])}</tspan>' if multi else ""
-        parts.append(f'<text class="endlab" x="{W - MR + 8}" y="{ly + 4:.1f}">'
-                     f'{esc(fmt_value(obs[-1][1], fmt))}{name}</text>')
-    # summary for screen readers
+        parts.append(f'<text class="endlab" x="{W - MR + 8}" y="{Y(obs[-1][1]) + 4 + i * 14:.1f}">'
+                     f'{esc(fmt_value(obs[-1][1], fmt))}</text>')
     s0, f0, o0 = lines[0]
-    mn = min(o0, key=lambda o: o[1])
-    mx = max(o0, key=lambda o: o[1])
+    mn, mx = min(o0, key=lambda o: o[1]), max(o0, key=lambda o: o[1])
     desc = (f"Line chart of {s0['label'].lower()} from {fmt_date(o0[0][0], f0)} to {fmt_date(o0[-1][0], f0)}. "
             f"Latest {fmt_value(o0[-1][1], fmt)}; low {fmt_value(mn[1], fmt)} in {fmt_date(mn[0], f0)}; "
             f"high {fmt_value(mx[1], fmt)} in {fmt_date(mx[0], f0)}. Shaded bands mark recessions.")
-    legend = ""
-    if len(lines) > 1:
-        legend = '<ul class="legend">' + "".join(
-            f'<li><span class="key s{i}" aria-hidden="true"></span>{esc(s["label"])}</li>'
-            for i, (s, _, _) in enumerate(lines)) + "</ul>"
-    # data table (all points)
+    return (f'<svg viewBox="0 0 {W} {H}" role="img" aria-labelledby="{sec_id}-ct {sec_id}-cd">'
+            f'<title id="{sec_id}-ct">{esc(title)}</title><desc id="{sec_id}-cd">{esc(desc)}</desc>'
+            + "".join(parts) + "</svg>")
+
+
+def range_controls(label: str) -> str:
+    btns = "".join(f'<button type="button" data-y="{y}" aria-pressed="{"true" if y == "10" else "false"}">{t}</button>'
+                   for y, t in (("5", "5Y"), ("10", "10Y"), ("20", "20Y"), ("max", "Max")))
+    return (f'<div class="range js-only" role="group" aria-label="{esc(label)}">{btns}'
+            '<label>From <select class="from"></select></label>'
+            '<label>to <select class="to"></select></label></div>')
+
+
+def data_table(lines: list, fmt: str) -> tuple[str, str]:
+    s0, f0, o0 = lines[0]
     if len(lines) == 1:
-        trs = "".join(f"<tr><td>{fmt_date(dd, f0)}</td><td>{fmt_value(v, fmt)}</td></tr>"
-                      for dd, v in reversed(o0))
+        trs = "".join(f"<tr><td>{fmt_date(dd, f0)}</td><td>{fmt_value(v, fmt)}</td></tr>" for dd, v in reversed(o0))
         thead = f"<tr><th scope='col'>Period</th><th scope='col'>{esc(s0['label'])}</th></tr>"
     else:
         dates = sorted({dd for _, _, o in lines for dd, _ in o}, reverse=True)
@@ -288,17 +277,67 @@ def chart_html(sec_id: str, spec: dict, data: Data) -> str:
             f"<td>{fmt_value(m[dd], fmt) if dd in m else '—'}</td>" for m in maps) + "</tr>" for dd in dates)
         thead = "<tr><th scope='col'>Period</th>" + "".join(
             f"<th scope='col'>{esc(s['label'])}</th>" for s, _, _ in lines) + "</tr>"
-    title = c["title"]
-    return f'''<figure class="chart" data-hover='{esc(json.dumps(hover, separators=(",", ":")))}'>
-<figcaption>{esc(title)}</figcaption>{legend}
-<div class="plot"><svg viewBox="0 0 {W} {H}" role="img" aria-labelledby="{sec_id}-ct {sec_id}-cd">
-<title id="{sec_id}-ct">{esc(title)}</title><desc id="{sec_id}-cd">{esc(desc)}</desc>
-{"".join(parts)}<line class="xhair" x1="0" x2="0" y1="{MT}" y2="{H - MB}" visibility="hidden"/>
-<rect class="hit" x="{ML}" y="{MT}" width="{W - ML - MR}" height="{H - MT - MB}"/></svg>
-<div class="tip" hidden></div></div>
+    return thead, trs
+
+
+def chart_html(sec_id: str, spec: dict, data: Data) -> str:
+    c = spec.get("chart")
+    if not c:
+        return ""
+    lines, full_start = [], None
+    for s in c["series"]:
+        key = metric_for(s["id"], s.get("transform"))
+        obs, freq = metric_obs(key, data)
+        if obs:
+            lines.append(({**s, "key": key}, freq, obs))
+            full_start = min(full_start or obs[0][0], obs[0][0])
+    if not lines:
+        return ""
+    end = max(d(o[-1][0]) for _, _, o in lines)
+    start = shift_years(end, -10)
+    win = [(s, f, [o for o in obs if d(o[0]) >= start]) for s, f, obs in lines]
+    spans = recession_spans(data)
+    fmt, title = c["fmt"], c["title"]
+    inline = {"fmt": fmt, "zero": bool(c.get("zero")), "end": end.isoformat(), "min": full_start,
+              "rec": [sp for sp in spans if sp[1] >= start.isoformat()],
+              "series": [{"k": s["key"], "n": s["label"], "f": f, "p": o} for s, f, o in win]}
+    legend = ""
+    if len(win) > 1:
+        legend = '<ul class="legend">' + "".join(
+            f'<li><span class="key s{i}" aria-hidden="true"></span>{esc(s["label"])}</li>'
+            for i, (s, _, _) in enumerate(win)) + "</ul>"
+    thead, trs = data_table(win, fmt)
+    payload = json.dumps(inline, separators=(",", ":")).replace("</", "<\\/")
+    return f'''<figure class="chart" data-sec="{sec_id}">
+<figcaption>{esc(title)} <span class="rangecap">(last 10 years)</span></figcaption>
+{range_controls("Date range for the " + title + " chart")}{legend}
+<div class="plot">{static_svg(sec_id, title, win, fmt, bool(c.get("zero")), spans, start, end)}</div>
+<script type="application/json" class="cdata">{payload}</script>
 <p class="chart-note">{esc(c.get("note", ""))} Shaded: U.S. recessions as dated by NBER. Source: FRED.</p>
 <details class="datatable"><summary>Chart data as a table</summary><div class="tablewrap">
 <table><thead>{thead}</thead><tbody>{trs}</tbody></table></div></details></figure>'''
+
+
+def compare_html() -> str:
+    topics: dict[str, list] = {}
+    for k, m in METRICS.items():
+        topics.setdefault(m["topic"], []).append((k, m))
+    sets = "".join(
+        f'<fieldset><legend>{esc(t)}</legend>' + "".join(
+            f'<label><input type="checkbox" name="cmp" value="{k}"> {esc(m["label"])}</label>' for k, m in items)
+        + "</fieldset>" for t, items in topics.items())
+    return f'''<section id="compare" class="pagesec" aria-labelledby="compare-h"><h2 id="compare-h">Compare indicators</h2>
+<p>Tick up to six measures to plot them together. Measures in the same units share one chart; measures in different
+units (for example percent and dollars) get their own panel, lined up on the same dates.</p>
+<noscript><p class="soon">The comparison tool needs JavaScript.</p></noscript>
+<div class="cmp js-only"><div class="cmp-pick">{sets}</div>
+<p class="cmp-msg" role="status" aria-live="polite"></p>
+<figure class="chart cmpchart"><figcaption><span class="cmp-title">Comparison</span> <span class="rangecap"></span></figcaption>
+{range_controls("Date range for the comparison chart")}<ul class="legend"></ul><div class="plot"></div>
+<p class="chart-note">Shaded: U.S. recessions as dated by NBER. Source: FRED.</p>
+<details class="datatable"><summary>Comparison data as a table</summary><div class="tablewrap"><table></table></div></details>
+</figure>
+<p><button type="button" class="copylink">Copy a link to this comparison</button> <span class="copied" role="status"></span></p></div></section>'''
 
 
 # ---------------------------------------------------------------- sections
@@ -396,11 +435,12 @@ def build(data_dir: Path = ROOT / "data", out: Path = ROOT / "site" / "index.htm
         gid = "g-" + re.sub(r"[^a-z]+", "-", gname.lower()).strip("-")
         secs = "".join(section_html(i, t, p, data, run_at) for i, t, p in items)
         groups.append(f'<div class="group" aria-labelledby="{gid}"><h2 id="{gid}" class="grouph">{esc(gname)}</h2>{secs}</div>')
-    pages = "".join(page_section_html(i, t, p, data) for i, t, p in PAGE_SECTIONS)
+    pages = "".join(page_section_html(i, t, p, data) for i, t, p in PAGE_SECTIONS if i != "compare")
     css = (ROOT / "web" / "style.css").read_text()
     js = (ROOT / "web" / "app.js").read_text()
     doc = f'''<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8">
+<html lang="en" class="no-js"><head>
+<script>document.documentElement.className="js";</script><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Economic Indicators</title>
 <meta name="description" content="Current U.S. economic indicators with plain-English definitions and how each is measured, for Broward College ECO2013 and ECO2023.">
@@ -412,18 +452,20 @@ def build(data_dir: Path = ROOT / "data", out: Path = ROOT / "site" / "index.htm
 <p class="kicker">Broward College · ECO2013 Macroeconomics · ECO2023 Microeconomics</p>
 <h1>Economic Indicators</h1>{status}
 <div class="search" role="search"><label for="q">Find an indicator</label>
-<input id="q" type="search" placeholder="e.g., inflation, jobs, GDP" autocomplete="off"></div>
+<input id="q" type="search" placeholder="e.g., inflation, jobs, GDP" autocomplete="off">
+<a class="cmp-link" href="#compare">Compare indicators</a></div>
 </div></header>
 <nav id="contents" class="toc wrap" aria-label="Table of contents"><h2>Contents</h2>
 <p id="q-none" class="soon" hidden>No indicator matches that search.</p>
 <div class="tocgrid">{toc_html()}</div></nav>
-<main id="main" class="wrap">{"".join(groups)}{pages}</main>
+<main id="main" class="wrap">{compare_html()}{"".join(groups)}{pages}</main>
 <footer class="wrap foot"><p>Data: FRED, Federal Reserve Bank of St. Louis, and the agencies cited in each section.
 This page is not produced by any of those agencies.</p></footer>
 <script>{js}</script></body></html>
 '''
     out.parent.mkdir(exist_ok=True)
     out.write_text(doc)
+    (out.parent / "series.json").write_text(json.dumps(series_json(data), separators=(",", ":")))
     return out
 
 

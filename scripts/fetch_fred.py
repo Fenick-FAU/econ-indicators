@@ -19,7 +19,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from content.series import HISTORY_YEARS, SERIES  # noqa: E402
+from content.metrics import EARLIEST  # noqa: E402
+from content.series import SERIES  # noqa: E402
 
 API = "https://api.stlouisfed.org/fred/"
 DATA_DIR = Path(os.environ.get("DATA_DIR", ROOT / "data"))
@@ -112,7 +113,6 @@ def main() -> int:
 
     fred = Fred(key)
     today = dt.date.today().isoformat()
-    start = (dt.date.today() - dt.timedelta(days=366 * HISTORY_YEARS)).isoformat()
     series_out: dict = {}
     failures = []
     release_cache: dict = {}
@@ -121,7 +121,7 @@ def main() -> int:
         try:
             meta = fred.get("series", series_id=sid)["seriess"][0]
             obs = parse_obs(
-                fred.get("series/observations", series_id=sid, observation_start=start)["observations"],
+                fred.get("series/observations", series_id=sid, observation_start=EARLIEST)["observations"],
                 today,
             )
             if spec.get("keep_days"):
