@@ -80,7 +80,7 @@ jobs:
 
       - name: Check that every published anchor still exists
         if: steps.gate.outputs.go == 'true'
-        run: python scripts/check_anchors.py --live "https://fenzilla.github.io/econ-indicators/"
+        run: python scripts/check_anchors.py --live "https://fenick-fau.github.io/econ-indicators/"
 
       - uses: actions/upload-pages-artifact@v3
         if: steps.gate.outputs.go == 'true'

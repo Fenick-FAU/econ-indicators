@@ -4,7 +4,7 @@ A single page of U.S. economic indicators for Broward College ECO2013 (macro) an
 current numbers with 10-year charts, plain-English definitions, and a sourced explanation of how
 each indicator is measured.
 
-Live page: https://fenzilla.github.io/econ-indicators/
+Live page: https://fenick-fau.github.io/econ-indicators/
 
 ## How it works
 
@@ -27,7 +27,7 @@ Live page: https://fenzilla.github.io/econ-indicators/
 
 ## Linking from slides
 
-Link to `https://fenzilla.github.io/econ-indicators/#<id>`, for example `#cpi` or `#unemployment-rate`.
+Link to `https://fenick-fau.github.io/econ-indicators/#<id>`, for example `#cpi` or `#unemployment-rate`.
 Each finished section also has `#<id>-numbers`, `#<id>-what`, `#<id>-measured` (opens the
 methodology panel automatically) and `#<id>-course`. See `anchors.txt` for the full list.
 
