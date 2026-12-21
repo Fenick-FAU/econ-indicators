@@ -8,8 +8,25 @@ MACRO = "https://openstax.org/books/principles-macroeconomics-3e/pages/"
 MB = "Principles of Macroeconomics 3e (OpenStax)"
 
 
+# ECO2013 units, from the OpenStax chapters listed on the title slide of each ECO2013
+# unit slide deck (checked 2026-12-21).
+ECO2013_UNITS = {
+    1: (1, "Basic Economic Concepts"), 2: (1, "Basic Economic Concepts"), 3: (1, "Basic Economic Concepts"),
+    6: (2, "Measurement of Economic Performance"), 8: (2, "Measurement of Economic Performance"),
+    9: (2, "Measurement of Economic Performance"),
+    11: (3, "National Income and Price Level Determination"), 12: (3, "National Income and Price Level Determination"),
+    14: (4, "Stabilization Policies"), 15: (4, "Stabilization Policies"), 17: (4, "Stabilization Policies"),
+    18: (4, "Stabilization Policies"),
+    7: (5, "Long-Term Economic Growth Theories"), 13: (5, "Long-Term Economic Growth Theories"),
+    10: (5, "Long-Term Economic Growth Theories"), 16: (5, "Long-Term Economic Growth Theories"),
+    21: (5, "Long-Term Economic Growth Theories"),
+}
+
+
 def ox(ch, title, sec, slug, note=None):
+    unit = ECO2013_UNITS.get(ch)
     return {"book": MB, "chapter": ch, "title": title, "url": MACRO + slug,
+            "course": f"ECO2013 Unit {unit[0]}: {unit[1]}" if unit else None,
             "note": f"Section {sec}" + (f": {note}" if note else "")}
 
 

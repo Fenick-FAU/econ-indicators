@@ -322,7 +322,8 @@ def section_html(sec_id: str, title: str, phase: int, data: Data, run_at: str | 
         for h, paras in spec["measured"])
     links = "".join(f'<li><a href="{esc(u)}">{esc(t)}</a></li>' for t, u in spec["links"])
     course = "".join(
-        f'<li><a href="{esc(c["url"])}">{esc(c["book"])}, Chapter {c["chapter"]}: {esc(c["title"])}</a>'
+        (f'<strong>{esc(c["course"])}</strong> — ' if c.get("course") else "") +
+        f'<a href="{esc(c["url"])}">{esc(c["book"])}, Chapter {c["chapter"]}: {esc(c["title"])}</a>'
         + (f' — {esc(c["note"])}' if c.get("note") else "") + "</li>" for c in spec["course"])
     pending = ""
     if spec.get("pending"):
