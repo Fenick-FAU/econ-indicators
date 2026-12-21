@@ -1,1 +1,12 @@
-{}
+{
+  "fred": {
+    "last_attempt": "2026-12-21T13:15:36+00:00",
+    "failures": [
+      {
+        "series": "all FRED series",
+        "what": "setup",
+        "error": "FRED_API_KEY is not set"
+      }
+    ]
+  }
+}
