@@ -1,0 +1,84 @@
+# PUBLISHED ANCHOR IDS — APPEND ONLY.
+# Course slides link to these. Never rename or remove a line once it has been deployed.
+# Every section id below also gets four sub-anchors that are equally permanent:
+#   <id>-numbers   <id>-what   <id>-measured   <id>-course
+# (and <id>-compare once country comparisons are added).
+# scripts/check_anchors.py fails the build if any id here is missing from the page,
+# and the workflow also checks the live site so nothing that was published can disappear.
+
+# Page-level
+contents
+release-calendar
+agencies
+about
+
+# Output and growth
+gdp
+real-gdp
+gdp-growth
+gdp-per-capita
+gdp-deflator
+potential-gdp
+gdp-components
+productivity
+industrial-production
+
+# Labor
+unemployment-rate
+u6
+labor-force-participation
+employment-population-ratio
+payroll-jobs
+job-openings
+jobless-claims
+discouraged-workers
+wages
+real-wages
+unemployment-by-group
+
+# Prices
+cpi
+core-cpi
+chained-cpi
+pce-inflation
+ppi
+hicp
+everyday-prices
+home-prices
+rent
+
+# Money, rates and banking
+money-supply
+monetary-base
+fed-funds-rate
+policy-rates
+treasury-yields
+yield-curve
+mortgage-rates
+bank-lending
+
+# Government
+federal-deficit
+federal-debt
+debt-to-gdp
+government-spending
+tax-revenue
+
+# International
+trade-balance
+current-account
+exchange-rates
+dollar-index
+
+# Households and confidence
+median-income
+poverty-rate
+inequality
+personal-saving-rate
+consumer-sentiment
+retail-sales
+housing-starts
+
+# Business cycle
+recessions
+sahm-rule

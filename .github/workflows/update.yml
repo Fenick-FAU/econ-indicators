@@ -1,0 +1,99 @@
+name: Update data and deploy
+
+on:
+  schedule:
+    # 10:00 a.m. Eastern on weekdays. GitHub cron runs in UTC, so there is one entry for
+    # daylight time (14:00 UTC) and one for standard time (15:00 UTC); the "gate" step
+    # lets only the one matching today's offset through. GitHub may start scheduled runs late.
+    - cron: "0 14 * * 1-5"
+    - cron: "0 15 * * 1-5"
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: update-and-deploy
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.gate.outputs.go }}
+    steps:
+      - name: Gate scheduled runs to 10 a.m. Eastern
+        id: gate
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          go=true
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            offset=$(TZ=America/New_York date +%z)
+            if [ "$SCHEDULE" = "0 14 * * 1-5" ] && [ "$offset" != "-0400" ]; then go=false; fi
+            if [ "$SCHEDULE" = "0 15 * * 1-5" ] && [ "$offset" != "-0500" ]; then go=false; fi
+          fi
+          echo "go=$go" >> "$GITHUB_OUTPUT"
+          echo "Run continues: $go"
+
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.go == 'true'
+
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.go == 'true'
+        with:
+          python-version: "3.12"
+
+      - name: Fetch FRED data (keeps last good data on failure)
+        if: steps.gate.outputs.go == 'true'
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+        run: python scripts/fetch_fred.py
+
+      - name: Commit updated data
+        if: steps.gate.outputs.go == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data
+          if git diff --cached --quiet; then
+            echo "No data changes."
+          else
+            git commit -m "Update data $(TZ=America/New_York date '+%Y-%m-%d %H:%M %Z')"
+            for i in 1 2 3; do
+              git pull --rebase origin main && git push origin HEAD:main && break
+              sleep 5
+            done
+          fi
+
+      - name: Test
+        if: steps.gate.outputs.go == 'true'
+        run: python -m unittest discover tests
+
+      - name: Build page
+        if: steps.gate.outputs.go == 'true'
+        run: python scripts/build.py
+
+      - name: Check that every published anchor still exists
+        if: steps.gate.outputs.go == 'true'
+        run: python scripts/check_anchors.py --live "https://fenzilla.github.io/econ-indicators/"
+
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.gate.outputs.go == 'true'
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

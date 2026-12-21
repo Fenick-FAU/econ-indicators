@@ -1,0 +1,430 @@
+#!/usr/bin/env python3
+"""Build site/index.html from content/ and data/.
+
+Everything is rendered server-side (numbers, charts, text) so the page is fast, works
+without JavaScript, and the browser can jump straight to an anchor from a slide link.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import html
+import json
+import re
+import sys
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from compute import (change, fmt_axis, fmt_change, fmt_date, fmt_long_date,  # noqa: E402
+                     fmt_value, nice_ticks, transform, year_ago, d, shift_years)
+from content.catalog import GROUPS, PAGE_SECTIONS  # noqa: E402
+from content.details import DETAILS  # noqa: E402
+from content.sources import SOURCES  # noqa: E402
+from content.series import SERIES  # noqa: E402
+
+ET = ZoneInfo("America/New_York")
+esc = html.escape
+
+
+# ---------------------------------------------------------------- data access
+
+class Data:
+    def __init__(self, fred: dict, status: dict):
+        self.series = fred.get("series", {})
+        self.status = status
+
+    def obs(self, sid: str) -> list:
+        return self.series.get(sid, {}).get("observations", [])
+
+    def entry(self, sid: str) -> dict:
+        return self.series.get(sid, {})
+
+
+def load_data(data_dir: Path) -> Data:
+    def rd(name):
+        p = data_dir / name
+        return json.loads(p.read_text()) if p.exists() else {}
+    return Data(rd("fred.json"), rd("status.json"))
+
+
+def iso_to_et(ts: str) -> str:
+    t = dt.datetime.fromisoformat(ts).astimezone(ET)
+    return f"{t.strftime('%B')} {t.day}, {t.year}, {t.strftime('%I:%M %p').lstrip('0')} ET"
+
+
+# ---------------------------------------------------------------- citations
+
+class Cites:
+    """Numbers citations per section in order of first use."""
+
+    def __init__(self, sec_id: str):
+        self.sec_id = sec_id
+        self.order: list[str] = []
+
+    def ref(self, key: str) -> str:
+        if key not in SOURCES:
+            raise KeyError(f"{self.sec_id}: unknown source key {key!r}")
+        if key not in self.order:
+            self.order.append(key)
+        n = self.order.index(key) + 1
+        return (f'<sup class="cite"><a href="#{self.sec_id}-src-{n}" '
+                f'aria-label="Source {n}">[{n}]</a></sup>')
+
+    def render(self, text: str) -> str:
+        return re.sub(r"\[\[([a-z0-9\-]+)\]\]", lambda m: self.ref(m.group(1)), text)
+
+    def list_html(self) -> str:
+        if not self.order:
+            return ""
+        items = []
+        for i, key in enumerate(self.order, 1):
+            s = SOURCES[key]
+            items.append(
+                f'<li id="{self.sec_id}-src-{i}"><a href="{esc(s["url"])}">{esc(s["title"])}</a>'
+                f' — {esc(s["publisher"])}. Checked on {esc(s["checked"])}.</li>')
+        return ('<div class="sources"><h4>Sources</h4><ol>' + "".join(items) + "</ol></div>")
+
+
+# ---------------------------------------------------------------- numbers
+
+def row_numbers(row: dict, data: Data) -> dict | None:
+    sid = row["series"]
+    freq = SERIES[sid]["freq"]
+    obs = transform(data.obs(sid), row.get("transform"), freq)
+    if len(obs) < 2:
+        return None
+    latest, prior = obs[-1], obs[-2]
+    ya = year_ago(obs, freq)
+    kind = row["change"]
+    out = {
+        "label": row["label"],
+        "value": fmt_value(latest[1], row["fmt"]),
+        "date": fmt_date(latest[0], freq),
+        "prior": (fmt_change(change(latest[1], prior[1], kind), kind), fmt_date(prior[0], freq)),
+        "year": (fmt_change(change(latest[1], ya[1], kind), kind), fmt_date(ya[0], freq)) if ya else None,
+        "fetched_at": data.entry(sid).get("fetched_at"),
+        "sid": sid,
+    }
+    if freq == "a":
+        out["year"] = None  # for annual data the prior period *is* a year ago
+    return out
+
+
+def range_row(row: dict, data: Data) -> dict | None:
+    lo, hi = data.obs(row["lower"]), data.obs(row["upper"])
+    if not lo or not hi:
+        return None
+    lo_v, hi_v = lo[-1][1], hi[-1][1]
+    # find when the current range took effect
+    since = lo[-1][0]
+    for date, v in reversed(lo):
+        if v != lo_v:
+            break
+        since = date
+    since_note = f"since {fmt_date(since, 'd')}" if since != lo[0][0] else f"unchanged since at least {fmt_date(since, 'd')}"
+    return {"label": row["label"], "value": f"{lo_v:.2f}% to {hi_v:.2f}%",
+            "date": fmt_date(lo[-1][0], "d"), "note": since_note,
+            "fetched_at": data.entry(row["lower"]).get("fetched_at"), "sid": row["lower"]}
+
+
+def numbers_html(sec_id: str, spec: dict, data: Data, run_at: str | None) -> str:
+    rows = []
+    for r in spec["numbers"]:
+        rows.append(range_row(r, data) if r.get("type") == "range" else row_numbers(r, data))
+    if not any(rows):
+        return ('<p class="nodata">Current numbers will appear after the first data update '
+                '(the page fetches them from FRED every weekday).</p>')
+    head = rows[0] if rows[0] else next(r for r in rows if r)
+    body = []
+    for r in rows:
+        if not r:
+            continue
+        if "note" in r:
+            prior_cell, year_cell = f'<td colspan="2">{esc(r["note"])}</td>', ""
+        else:
+            prior_cell = f'<td>{esc(r["prior"][0])} <span class="vs">vs. {esc(r["prior"][1])}</span></td>'
+            year_cell = (f'<td>{esc(r["year"][0])} <span class="vs">vs. {esc(r["year"][1])}</span></td>'
+                         if r["year"] else '<td><span class="vs">n/a</span></td>')
+        body.append(f'<tr><th scope="row">{esc(r["label"])}</th><td class="num">{esc(r["value"])}</td>'
+                    f'<td>{esc(r["date"])}</td>{prior_cell}{year_cell}</tr>')
+    # stale-data note
+    stale = ""
+    fetched = [r["fetched_at"] for r in rows if r and r.get("fetched_at")]
+    if run_at and fetched and min(fetched) < run_at:
+        stale = (f'<p class="stale" role="status">The latest update could not refresh some of these '
+                 f'numbers; they are from {esc(iso_to_et(min(fetched)))}.</p>')
+    # next release
+    rel = data.entry(spec.get("release_series", head["sid"])).get("release") or {}
+    nxt = ""
+    if rel.get("next_release"):
+        nxt = (f'<p class="next"><strong>Next scheduled release:</strong> '
+               f'{esc(fmt_long_date(rel["next_release"]))} '
+               f'<span class="vs">({esc(rel.get("release_name") or "")}, per FRED’s release calendar)</span></p>')
+    return f'''<div class="headline"><span class="big">{esc(head["value"])}</span>
+<span class="hl-label">{esc(head["label"])}, {esc(head["date"])}</span></div>
+<div class="tablewrap"><table class="numbers">
+<caption class="sr-only">Latest values and changes</caption>
+<thead><tr><th scope="col">Measure</th><th scope="col">Latest</th><th scope="col">Period</th>
+<th scope="col">Change from prior period</th><th scope="col">Change from a year ago</th></tr></thead>
+<tbody>{"".join(body)}</tbody></table></div>{stale}{nxt}'''
+
+
+# ---------------------------------------------------------------- charts
+
+W, H = 680, 240
+ML, MR, MT, MB = 52, 96, 14, 28
+
+
+def recession_spans(data: Data) -> list[tuple[str, str]]:
+    spans, start = [], None
+    obs = data.obs("USREC")
+    for i, (date, v) in enumerate(obs):
+        if v >= 1 and start is None:
+            start = date
+        if v < 1 and start is not None:
+            spans.append((start, date))
+            start = None
+    if start is not None:
+        spans.append((start, obs[-1][0]))
+    return spans
+
+
+def chart_html(sec_id: str, spec: dict, data: Data) -> str:
+    c = spec.get("chart")
+    if not c:
+        return ""
+    lines = []
+    for s in c["series"]:
+        freq = SERIES[s["id"]]["freq"]
+        obs = transform(data.obs(s["id"]), s.get("transform"), freq)
+        if obs:
+            lines.append((s, freq, obs))
+    if not lines:
+        return ""
+    end = max(d(o[-1][0]) for _, _, o in lines)
+    start = shift_years(end, -10)
+    lines = [(s, f, [o for o in obs if d(o[0]) >= start]) for s, f, obs in lines]
+    vals = [v for _, _, obs in lines for _, v in obs]
+    lo, hi = min(vals), max(vals)
+    if c.get("zero"):
+        lo = min(lo, 0)
+    ticks = nice_ticks(lo, hi)
+    y0, y1 = ticks[0], ticks[-1]
+    t0, t1 = start.toordinal(), end.toordinal()
+
+    def X(date):
+        return ML + (d(date).toordinal() - t0) / (t1 - t0) * (W - ML - MR)
+
+    def Y(v):
+        return MT + (1 - (v - y0) / (y1 - y0)) * (H - MT - MB)
+
+    fmt = c["fmt"]
+    parts = []
+    # recession shading
+    for a, b in recession_spans(data):
+        if d(b) < start:
+            continue
+        xa, xb = max(X(a), ML), X(b)
+        parts.append(f'<rect class="rec" x="{xa:.1f}" y="{MT}" width="{max(xb - xa, 1.5):.1f}" '
+                     f'height="{H - MT - MB}"/>')
+    # grid + y labels
+    for t in ticks:
+        y = Y(t)
+        cls = "zero" if t == 0 else "grid"
+        parts.append(f'<line class="{cls}" x1="{ML}" x2="{W - MR}" y1="{y:.1f}" y2="{y:.1f}"/>')
+        parts.append(f'<text class="ax" x="{ML - 6}" y="{y + 4:.1f}" text-anchor="end">{esc(fmt_axis(t, fmt))}</text>')
+    # x labels: every other year
+    for yr in range(start.year + 1, end.year + 1, 2):
+        x = X(f"{yr}-01-01")
+        parts.append(f'<text class="ax" x="{x:.1f}" y="{H - 8}" text-anchor="middle">{yr}</text>')
+    # lines
+    hover = []
+    multi = len(lines) > 1
+    block = 28 if multi else 15  # height of an end label (value, plus name when several lines)
+    for i, (s, freq, obs) in enumerate(lines):
+        pts = " ".join(f"{X(dd):.1f},{Y(v):.1f}" for dd, v in obs)
+        parts.append(f'<polyline class="ln s{i}" points="{pts}"/>')
+        parts.append(f'<circle class="dot s{i}" cx="{X(obs[-1][0]):.1f}" cy="{Y(obs[-1][1]):.1f}" r="3.5"/>')
+        hover.append({"n": s["label"], "p": [[round(X(dd), 1), round(Y(v), 1), fmt_date(dd, freq),
+                                              fmt_value(v, fmt)] for dd, v in obs]})
+    # end labels, pushed apart so they never overlap
+    order = sorted(range(len(lines)), key=lambda i: Y(lines[i][2][-1][1]))
+    ys, prev = {}, None
+    for i in order:
+        y = Y(lines[i][2][-1][1]) - (block - 15) / 2
+        if prev is not None and y < prev + block:
+            y = prev + block
+        ys[i] = prev = y
+    overflow = (prev + block) - (H - 4) if prev is not None else 0
+    for i, (s, freq, obs) in enumerate(lines):
+        ly = ys[i] - max(overflow, 0)
+        name = f'<tspan class="endname" x="{W - MR + 8}" dy="13">{esc(s["label"])}</tspan>' if multi else ""
+        parts.append(f'<text class="endlab" x="{W - MR + 8}" y="{ly + 4:.1f}">'
+                     f'{esc(fmt_value(obs[-1][1], fmt))}{name}</text>')
+    # summary for screen readers
+    s0, f0, o0 = lines[0]
+    mn = min(o0, key=lambda o: o[1])
+    mx = max(o0, key=lambda o: o[1])
+    desc = (f"Line chart of {s0['label'].lower()} from {fmt_date(o0[0][0], f0)} to {fmt_date(o0[-1][0], f0)}. "
+            f"Latest {fmt_value(o0[-1][1], fmt)}; low {fmt_value(mn[1], fmt)} in {fmt_date(mn[0], f0)}; "
+            f"high {fmt_value(mx[1], fmt)} in {fmt_date(mx[0], f0)}. Shaded bands mark recessions.")
+    legend = ""
+    if len(lines) > 1:
+        legend = '<ul class="legend">' + "".join(
+            f'<li><span class="key s{i}" aria-hidden="true"></span>{esc(s["label"])}</li>'
+            for i, (s, _, _) in enumerate(lines)) + "</ul>"
+    # data table (all points)
+    if len(lines) == 1:
+        trs = "".join(f"<tr><td>{fmt_date(dd, f0)}</td><td>{fmt_value(v, fmt)}</td></tr>"
+                      for dd, v in reversed(o0))
+        thead = f"<tr><th scope='col'>Period</th><th scope='col'>{esc(s0['label'])}</th></tr>"
+    else:
+        dates = sorted({dd for _, _, o in lines for dd, _ in o}, reverse=True)
+        maps = [dict(o) for _, _, o in lines]
+        trs = "".join("<tr><td>" + fmt_date(dd, f0) + "</td>" + "".join(
+            f"<td>{fmt_value(m[dd], fmt) if dd in m else '—'}</td>" for m in maps) + "</tr>" for dd in dates)
+        thead = "<tr><th scope='col'>Period</th>" + "".join(
+            f"<th scope='col'>{esc(s['label'])}</th>" for s, _, _ in lines) + "</tr>"
+    title = c["title"]
+    return f'''<figure class="chart" data-hover='{esc(json.dumps(hover, separators=(",", ":")))}'>
+<figcaption>{esc(title)}</figcaption>{legend}
+<div class="plot"><svg viewBox="0 0 {W} {H}" role="img" aria-labelledby="{sec_id}-ct {sec_id}-cd">
+<title id="{sec_id}-ct">{esc(title)}</title><desc id="{sec_id}-cd">{esc(desc)}</desc>
+{"".join(parts)}<line class="xhair" x1="0" x2="0" y1="{MT}" y2="{H - MB}" visibility="hidden"/>
+<rect class="hit" x="{ML}" y="{MT}" width="{W - ML - MR}" height="{H - MT - MB}"/></svg>
+<div class="tip" hidden></div></div>
+<p class="chart-note">{esc(c.get("note", ""))} Shaded: U.S. recessions as dated by NBER. Source: FRED.</p>
+<details class="datatable"><summary>Chart data as a table</summary><div class="tablewrap">
+<table><thead>{thead}</thead><tbody>{trs}</tbody></table></div></details></figure>'''
+
+
+# ---------------------------------------------------------------- sections
+
+def glance_html(g: list, cites: Cites) -> str:
+    return '<dl class="glance">' + "".join(
+        f"<div><dt>{esc(k)}</dt><dd>{cites.render(v)}</dd></div>" for k, v in g) + "</dl>"
+
+
+def section_html(sec_id: str, title: str, phase: int, data: Data, run_at: str | None) -> str:
+    spec = DETAILS.get(sec_id)
+    if not spec:
+        return f'''<section id="{sec_id}" class="indicator pending" aria-labelledby="{sec_id}-h">
+<h3 id="{sec_id}-h">{esc(title)} <a class="self" href="#{sec_id}" aria-label="Link to this section">#</a></h3>
+<p class="soon">This section is being written (build phase {phase}). The link to it is permanent.</p></section>'''
+    cites = Cites(sec_id)
+    what = spec["what"]
+    formula = f'<p class="formula"><strong>Formula:</strong> {cites.render(what["formula"])}</p>' if what.get("formula") else ""
+    measured = "".join(
+        f'<h4>{esc(h)}</h4>{"".join("<p>" + cites.render(p) + "</p>" for p in paras)}'
+        for h, paras in spec["measured"])
+    links = "".join(f'<li><a href="{esc(u)}">{esc(t)}</a></li>' for t, u in spec["links"])
+    course = "".join(
+        f'<li><a href="{esc(c["url"])}">{esc(c["book"])}, Chapter {c["chapter"]}: {esc(c["title"])}</a>'
+        + (f' — {esc(c["note"])}' if c.get("note") else "") + "</li>" for c in spec["course"])
+    pending = ""
+    if spec.get("pending"):
+        pending = ('<div class="pending-box" role="note"><h4>Still to be added from the producing agency’s documentation</h4>'
+                   '<p>These facts are not shown yet because they could not be checked against the agency’s own pages:</p><ul>'
+                   + "".join(f"<li>{esc(x)}</li>" for x in spec["pending"]) + "</ul></div>")
+    fred_links = " · ".join(
+        f'<a href="https://fred.stlouisfed.org/series/{sid}">{sid}</a>' for sid in spec.get("fred", []))
+    return f'''<section id="{sec_id}" class="indicator" aria-labelledby="{sec_id}-h">
+<h3 id="{sec_id}-h">{esc(title)} <a class="self" href="#{sec_id}" aria-label="Link to this section">#</a></h3>
+<div id="{sec_id}-numbers" class="block numbers-block"><h4 class="sr-only">Current numbers</h4>
+{numbers_html(sec_id, spec, data, run_at)}{chart_html(sec_id, spec, data)}
+<p class="fredlinks">Data on FRED: {fred_links}</p></div>
+<div id="{sec_id}-what" class="block what"><h4>What it is</h4>
+<p>{cites.render(what["definition"])}</p>{formula}
+<p class="why"><strong>Why it matters:</strong> {cites.render(what["why"])}</p></div>
+<div class="block glance-block"><h4>How it’s measured, at a glance</h4>{glance_html(spec["glance"], cites)}</div>
+<details id="{sec_id}-measured" class="block measured"><summary>How it’s measured: full details</summary>
+<div class="panel">{measured}{pending}<h4>Official documentation and schedules</h4><ul>{links}</ul></div></details>
+<div id="{sec_id}-course" class="block course"><h4>In the course</h4><ul>{course}</ul></div>
+{cites.list_html()}</section>'''
+
+
+def page_section_html(sec_id: str, title: str, phase: int, data: Data) -> str:
+    if sec_id == "about":
+        return f'''<section id="about" class="pagesec" aria-labelledby="about-h"><h2 id="about-h">About this page</h2>
+<p>Numbers come from <a href="https://fred.stlouisfed.org/">FRED</a>, the free data service of the Federal Reserve
+Bank of St. Louis, which republishes official statistics from the agencies named in each section. The page
+refreshes automatically every weekday at about 10 a.m. Eastern. Agencies revise many of these numbers, so a value
+can change after it first appears. If a data source can’t be reached, the page keeps the last good numbers and
+says so.</p>
+<p>Methodology facts come from each producing agency’s own documentation; every one is cited, with the date it was
+checked. Links to sections on this page are permanent.</p></section>'''
+    return f'''<section id="{sec_id}" class="pagesec pending" aria-labelledby="{sec_id}-h"><h2 id="{sec_id}-h">{esc(title)}</h2>
+<p class="soon">This section is being written (build phase {phase}). The link to it is permanent.</p></section>'''
+
+
+def status_html(data: Data) -> tuple[str, str | None]:
+    f = data.status.get("fred", {})
+    run_at = f.get("last_success")
+    when = iso_to_et(run_at) if run_at else "not yet"
+    note = ""
+    fails = f.get("failures") or []
+    if fails:
+        items = ", ".join(sorted({x["series"] for x in fails}))
+        note = (f'<p class="status-note" role="status">Last update attempt '
+                f'{esc(iso_to_et(f["last_attempt"]))}: some data could not be refreshed ({esc(items)}). '
+                f'Affected sections show the date of their last good data.</p>')
+    return f'<p class="updated">Data updated <strong>{esc(when)}</strong></p>{note}', run_at
+
+
+def toc_html() -> str:
+    cols = []
+    for gname, items in GROUPS:
+        lis = "".join(
+            f'<li><a href="#{i}" data-k="{esc((t + " " + i).lower())}">{esc(t)}</a>'
+            + ("" if i in DETAILS else ' <span class="badge">soon</span>') + "</li>"
+            for i, t, _ in items)
+        cols.append(f'<div class="tocgroup"><h3>{esc(gname)}</h3><ul>{lis}</ul></div>')
+    extra = "".join(f'<li><a href="#{i}" data-k="{esc(t.lower())}">{esc(t)}</a></li>' for i, t, _ in PAGE_SECTIONS)
+    cols.append(f'<div class="tocgroup"><h3>More</h3><ul>{extra}</ul></div>')
+    return "".join(cols)
+
+
+def build(data_dir: Path = ROOT / "data", out: Path = ROOT / "site" / "index.html") -> Path:
+    data = load_data(data_dir)
+    status, run_at = status_html(data)
+    groups = []
+    for gname, items in GROUPS:
+        gid = "g-" + re.sub(r"[^a-z]+", "-", gname.lower()).strip("-")
+        secs = "".join(section_html(i, t, p, data, run_at) for i, t, p in items)
+        groups.append(f'<div class="group" aria-labelledby="{gid}"><h2 id="{gid}" class="grouph">{esc(gname)}</h2>{secs}</div>')
+    pages = "".join(page_section_html(i, t, p, data) for i, t, p in PAGE_SECTIONS)
+    css = (ROOT / "web" / "style.css").read_text()
+    js = (ROOT / "web" / "app.js").read_text()
+    doc = f'''<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Economic Indicators</title>
+<meta name="description" content="Current U.S. economic indicators with plain-English definitions and how each is measured, for Broward College ECO2013 and ECO2023.">
+<meta name="color-scheme" content="light dark">
+<style>{css}</style></head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+<p class="kicker">Broward College · ECO2013 Macroeconomics · ECO2023 Microeconomics</p>
+<h1>Economic Indicators</h1>{status}
+<div class="search" role="search"><label for="q">Find an indicator</label>
+<input id="q" type="search" placeholder="e.g., inflation, jobs, GDP" autocomplete="off"></div>
+</div></header>
+<nav id="contents" class="toc wrap" aria-label="Table of contents"><h2>Contents</h2>
+<p id="q-none" class="soon" hidden>No indicator matches that search.</p>
+<div class="tocgrid">{toc_html()}</div></nav>
+<main id="main" class="wrap">{"".join(groups)}{pages}</main>
+<footer class="wrap foot"><p>Data: FRED, Federal Reserve Bank of St. Louis, and the agencies cited in each section.
+This page is not produced by any of those agencies.</p></footer>
+<script>{js}</script></body></html>
+'''
+    out.parent.mkdir(exist_ok=True)
+    out.write_text(doc)
+    return out
+
+
+if __name__ == "__main__":
+    print(build())
