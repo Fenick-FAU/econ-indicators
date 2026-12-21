@@ -56,6 +56,12 @@ jobs:
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
         run: python scripts/fetch_fred.py
 
+      - name: Fetch Treasury and OMB budget data (keeps last good data on failure)
+        if: steps.gate.outputs.go == 'true'
+        run: |
+          pip install --quiet openpyxl==3.1.5
+          python scripts/fetch_fiscal.py
+
       - name: Commit updated data
         if: steps.gate.outputs.go == 'true'
         run: |

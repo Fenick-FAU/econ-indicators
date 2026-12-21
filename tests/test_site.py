@@ -84,6 +84,64 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(compute.fmt_date("2026-07-01", "q"), "Q3 2026")
 
 
+def fiscal_fixture(tmp: Path, run_at="2026-12-21T15:05:00+00:00"):
+    """SYNTHETIC budget data in the shape fetch_fiscal.py writes."""
+    from content.series import FISCAL_SERIES
+    ser = {}
+    for sid, spec in FISCAL_SERIES.items():
+        if spec["freq"] == "fy":
+            obs = [[f"{y}-09-30", 10 + (y - 2000) * 0.5] for y in range(2000, 2026)]
+        elif spec["freq"] == "m":
+            obs = [[d, 30000 + i * 50] for i, d in enumerate(months(120))]
+        else:
+            obs = [[f"2026-12-{dd:02d}", 40000 + dd] for dd in range(1, 18)]
+        ser[sid] = {"fetched_at": run_at, "frequency": spec["freq"], "observations": obs}
+
+    def year(rec, out, complete, date):
+        return {"record_date": date, "complete": complete,
+                "receipts": [["Individual Income Taxes", rec * 0.6, rec * 0.55],
+                             ["Social Insurance and Retirement Receipts", rec * 0.4, rec * 0.38,
+                              [["Employment and General Retirement", rec * 0.4, rec * 0.38]]]],
+                "outlays": [["Social Security", out * 0.5, out * 0.45], ["Net Interest", out * 0.55, out * 0.5],
+                            ["Undistributed Offsetting Receipts", -out * 0.05, -out * 0.04]],
+                "totals": {"receipts": rec, "outlays": out},
+                "prior_totals": {"receipts": rec * 0.93, "outlays": out * 0.95}}
+    sankey = {"2025": year(5000, 7000, True, "2025-09-30"), "2026": year(5400, 7400, True, "2026-09-30"),
+              "2027": year(700, 1300, False, "2026-11-30")}
+    (tmp / "fiscal.json").write_text(json.dumps({"series": ser, "sankey": sankey, "fetched_at": run_at,
+                                                 "mts_next_release": "2027-01-13"}))
+
+
+class FiscalTests(unittest.TestCase):
+    def test_fiscal_year_format_and_no_year_ago(self):
+        self.assertEqual(compute.fmt_date("2025-09-30", "fy"), "FY 2025")
+        self.assertIsNone(compute.year_ago([["2024-09-30", 1], ["2025-09-30", 2]], "fy"))
+        self.assertEqual(compute.fmt_value(-1774.7, "usd_tril"), "−$1.77 trillion")
+
+    def test_omb_estimate_rows_are_never_data(self):
+        import fetch_fiscal
+        self.assertEqual(fetch_fiscal.omb_year("2025"), 2025)
+        for cell in ("2026 estimate", "TQ", "1789-1849", None, "Total"):
+            self.assertIsNone(fetch_fiscal.omb_year(cell))
+        self.assertEqual(fetch_fiscal.fy_end(2025), "2025-09-30")
+        self.assertEqual(fetch_fiscal.fy_end(1976), "1976-06-30")
+
+    def test_budget_sections_render(self):
+        tmp = Path(tempfile.mkdtemp())
+        fixture(tmp)
+        fiscal_fixture(tmp)
+        out = tmp / "index.html"
+        build.build(tmp, out)
+        page = out.read_text()
+        self.assertIsNone(re.search(r"\[\[[a-z]", page))
+        self.assertIn('class="skdata"', page)
+        self.assertIn("FY 2027 (Oct–Nov)", page)          # fiscal year to date row
+        self.assertIn("same months of FY 2026", page)
+        self.assertIn("$2.00 trillion", page)              # FY 2026 deficit = 7400 - 5400
+        self.assertIn("Wednesday, Jan 13, 2027", page)     # next MTS from Treasury's calendar
+        self.assertIn("Receipts by source, FY 2026", page)
+
+
 class BuildTests(unittest.TestCase):
     def build(self, **kw):
         tmp = Path(tempfile.mkdtemp())

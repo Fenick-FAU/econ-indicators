@@ -56,6 +56,7 @@ GROUPS = [
         ("debt-to-gdp", "Debt-to-GDP ratio", 2),
         ("government-spending", "Government spending", 2),
         ("tax-revenue", "Tax revenue", 2),
+        ("budget-flow", "Where federal money comes from and goes (budget flow)", 2),
     ]),
     ("International", [
         ("trade-balance", "Trade balance", 2),

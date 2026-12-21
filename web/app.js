@@ -65,6 +65,7 @@
     if (f === "q") return "Q" + (Math.floor((m - 1) / 3) + 1) + " " + y;
     if (f === "m") return MONTHS[m - 1] + " " + y;
     if (f === "a") return String(y);
+    if (f === "fy") return "FY " + y;
     return MONTHS[m - 1] + " " + dd + ", " + y;
   }
   function t(iso) { return Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)); }
@@ -134,7 +135,7 @@
         var d = "", prev = null;
         s.w.forEach(function (o) {
           // break the line across gaps (e.g., a missing month)
-          var gap = prev && (t(o[0]) - t(prev[0])) > { d: 10, m: 40, q: 100, a: 400 }[s.f] * 864e5;
+          var gap = prev && (t(o[0]) - t(prev[0])) > { d: 10, m: 40, q: 100, a: 400, fy: 460 }[s.f] * 864e5;
           d += (d && !gap ? "L" : "M") + X(o[0]).toFixed(1) + "," + Y(o[1]).toFixed(1);
           prev = o;
         });
@@ -434,5 +435,238 @@
       }, { rootMargin: "400px" });
       io.observe(root);
     } else start();
+  }
+  // ------------------------------------------------------------------ budget flow (Sankey)
+  var sk = document.querySelector("figure.sankey");
+  if (sk) setupSankey(sk);
+
+  function setupSankey(fig) {
+    var D = JSON.parse(fig.querySelector(".skdata").textContent);
+    var plot = fig.querySelector(".sk-plot"), sel = fig.querySelector(".sk-fy"), yearCap = fig.querySelector(".sk-year");
+    var mode = "usd", fy = D["default"];
+    // Display names: Treasury's line names in sentence case, with short forms for narrow screens.
+    var NAMES = {
+      "Individual Income Taxes": ["Individual income taxes", "Individual tax"],
+      "Corporation Income Taxes": ["Corporation income taxes", "Corporate tax"],
+      "Social Insurance and Retirement Receipts": ["Social insurance and retirement", "Social insurance"],
+      "Excise Taxes": ["Excise taxes", "Excise taxes"],
+      "Estate and Gift Taxes": ["Estate and gift taxes", "Estate & gift"],
+      "Customs Duties": ["Customs duties", "Customs duties"],
+      "Miscellaneous Receipts": ["Miscellaneous receipts", "Miscellaneous"],
+      "Social Security": ["Social Security", "Social Security"],
+      "Medicare": ["Medicare", "Medicare"], "Health": ["Health", "Health"],
+      "Net Interest": ["Net interest", "Net interest"], "National Defense": ["National defense", "Defense"],
+      "Income Security": ["Income security", "Income security"],
+      "Veterans Benefits and Services": ["Veterans’ benefits and services", "Veterans"],
+      "Transportation": ["Transportation", "Transportation"],
+      "Education, Training, Employment, and Social Services": ["Education and social services", "Education"],
+      "Natural Resources and Environment": ["Natural resources and environment", "Environment"],
+      "Administration of Justice": ["Administration of justice", "Justice"],
+      "Community and Regional Development": ["Community development", "Community dev."],
+      "International Affairs": ["International affairs", "International"],
+      "Agriculture": ["Agriculture", "Agriculture"],
+      "General Science, Space, and Technology": ["Science, space and technology", "Science & space"],
+      "Energy": ["Energy", "Energy"], "General Government": ["General government", "General gov’t"],
+      "Commerce and Housing Credit": ["Commerce and housing credit", "Commerce & housing"],
+      "Undistributed Offsetting Receipts": ["Undistributed offsetting receipts", "Offsetting receipts"]
+    };
+    function nm(raw, narrow) {
+      var e = NAMES[raw];
+      if (e) return e[narrow ? 1 : 0];
+      var lower = raw.toLowerCase();
+      return lower.charAt(0).toUpperCase() + lower.slice(1);
+    }
+    function span(rd) {
+      var m = +rd.slice(5, 7);
+      return m === 10 ? "Oct" : "Oct\u2013" + MONTHS[m - 1];
+    }
+    function yearLabel(k) {
+      var y = D.years[k];
+      return "FY " + k + (y.complete ? "" : " (" + span(y.record_date) + ", so far)");
+    }
+    function money(v, tight) {
+      var a = Math.abs(v), sgn = v < 0 ? "\u2212" : "";
+      if (a >= 1000) return sgn + "$" + num(a / 1000, 2) + (tight ? "T" : " trillion");
+      return sgn + "$" + num(a, a >= 100 ? 0 : 1) + (tight ? "B" : " billion");
+    }
+    Object.keys(D.years).sort(function (a, b) { return b - a; }).forEach(function (k) {
+      sel.appendChild(new Option(yearLabel(k), k));
+    });
+    sel.value = fy;
+    sel.addEventListener("change", function () { fy = sel.value; render(); });
+    fig.querySelector(".sk-controls .range").addEventListener("click", function (e) {
+      var b = e.target.closest("button[data-mode]");
+      if (!b) return;
+      mode = b.getAttribute("data-mode");
+      [].forEach.call(this.querySelectorAll("button"), function (x) { x.setAttribute("aria-pressed", String(x === b)); });
+      render();
+    });
+
+    function model(y) {
+      var rec = y.totals.receipts, out = y.totals.outlays;
+      var left = y.receipts.filter(function (r) { return r[1] > 0; }).map(function (r) {
+        return { raw: r[0], v: r[1], p: r[2], parts: r[3] || null, side: "in" };
+      }).sort(function (a, b) { return b.v - a.v; });
+      if (out > rec) left.push({ raw: "Deficit", label: "Deficit (outlays minus receipts)", short: "Deficit", v: out - rec, side: "gap" });
+      var pos = y.outlays.filter(function (r) { return r[1] > 0; }).sort(function (a, b) { return b[1] - a[1]; });
+      var n = Math.min(9, pos.length), right, other;
+      // Show the largest functions; everything else (including negative lines) is netted into one node.
+      // Fewer named nodes if needed so that the netted remainder stays positive.
+      for (; n >= 3; n--) {
+        var top = pos.slice(0, n), sum = top.reduce(function (a, r) { return a + r[1]; }, 0);
+        other = out - sum;
+        if (other > out * 0.01 || n === pos.length) break;
+      }
+      right = pos.slice(0, n).map(function (r) { return { raw: r[0], v: r[1], p: r[2], side: "out" }; });
+      var rest = y.outlays.filter(function (r) { return right.every(function (x) { return x.raw !== r[0]; }); });
+      if (rest.length && other > 0) {
+        right.push({ raw: "Other", label: "All other functions (net)", short: "All other (net)", v: other, side: "out",
+          parts: rest.slice().sort(function (a, b) { return b[1] - a[1]; }) });
+      }
+      if (rec > out) right.push({ raw: "Surplus", label: "Surplus (receipts minus outlays)", short: "Surplus", v: rec - out, side: "gap" });
+      return { left: left, right: right, rec: rec, out: out, total: Math.max(rec, out) };
+    }
+
+    function render() {
+      var y = D.years[fy], M = model(y);
+      yearCap.textContent = yearLabel(fy);
+      var W = Math.max(320, Math.round(plot.clientWidth || 700)), narrow = W < 600;
+      var LW = narrow ? 104 : 232, RW = narrow ? 112 : 232, NW = narrow ? 10 : 14, PAD = narrow ? 6 : 8;
+      var H = narrow ? 540 : 520, TOP = 8, BOT = 44;
+      var avail = H - TOP - BOT;
+      var k = Math.min((avail - PAD * (M.left.length - 1)) / M.total, (avail - PAD * (M.right.length - 1)) / M.total);
+      var xL = LW, xR = W - RW - NW, xM = Math.round((xL + xR) / 2 - NW / 2);
+      function stack(nodes) {
+        var hsum = nodes.reduce(function (a, n) { return a + n.v * k; }, 0) + PAD * (nodes.length - 1);
+        var yy = TOP + (avail - hsum) / 2;
+        nodes.forEach(function (n) { n.h = Math.max(n.v * k, 1); n.y = yy; yy += n.v * k + PAD; });
+      }
+      stack(M.left); stack(M.right);
+      var mh = M.total * k, my = TOP + (avail - mh) / 2;
+      var parts = [], labs = [];
+      function band(x0, a0, a1, x1, b0, b1, cls, i) {
+        var xm = (x0 + x1) / 2;
+        return '<path class="sk-link ' + cls + '" data-i="' + i + '" d="M' + x0 + "," + a0.toFixed(1) + "C" + xm + "," + a0.toFixed(1) + " " + xm + "," + b0.toFixed(1) + " " + x1 + "," + b0.toFixed(1) +
+          "L" + x1 + "," + b1.toFixed(1) + "C" + xm + "," + b1.toFixed(1) + " " + xm + "," + a1.toFixed(1) + " " + x0 + "," + a1.toFixed(1) + 'Z"/>';
+      }
+      var all = M.left.concat(M.right), off = my;
+      M.left.forEach(function (n, i) {
+        var h = n.v * k;
+        parts.push(band(xL + NW, n.y, n.y + h, xM, off, off + h, n.side === "gap" ? "gap" : "in", i));
+        off += h;
+      });
+      off = my;
+      M.right.forEach(function (n, j) {
+        var h = n.v * k;
+        parts.push(band(xM + NW, off, off + h, xR, n.y, n.y + h, n.side === "gap" ? "gap" : "out", M.left.length + j));
+        off += h;
+      });
+      all.forEach(function (n, i) {
+        var x = i < M.left.length ? xL : xR;
+        parts.push('<rect class="sk-node' + (n.side === "gap" ? " gap" : "") + '" x="' + x + '" y="' + n.y.toFixed(1) + '" width="' + NW + '" height="' + n.h.toFixed(1) + '"/>');
+      });
+      parts.push('<rect class="sk-node mid" x="' + xM + '" y="' + my.toFixed(1) + '" width="' + NW + '" height="' + mh.toFixed(1) + '"/>');
+      // labels: name + amount, pushed apart so they never overlap; a leader line when moved off the node
+      function value(n) {
+        if (mode === "per100") return "$" + (n.v / M.out * 100).toFixed(n.v / M.out * 100 < 10 ? 1 : 0) + " per $100 spent";
+        return money(n.v, true);
+      }
+      function place(nodes, left) {
+        var LH = narrow ? 26 : 30, prev = -Infinity;
+        nodes.forEach(function (n) {
+          var c = n.y + n.h / 2, ly = Math.max(c, prev + LH);
+          n.ly = ly; prev = ly;
+        });
+        var over = nodes.length ? nodes[nodes.length - 1].ly - (H - BOT + 4) : 0;
+        if (over > 0) {  // shift up, keeping order, if the stack runs off the bottom
+          var next = Infinity;
+          for (var i = nodes.length - 1; i >= 0; i--) { nodes[i].ly = Math.min(nodes[i].ly - over, next - LH); next = nodes[i].ly; }
+        }
+        nodes.forEach(function (n) {
+          var x = left ? xL - 6 : xR + NW + 6, anc = left ? "end" : "start";
+          var c = n.y + n.h / 2;
+          if (Math.abs(n.ly - c) > 3) {
+            var xe = left ? xL - 1 : xR + NW + 1, xs = left ? xL - 5 : xR + NW + 5;
+            labs.push('<path class="sk-leader" d="M' + xe + "," + c.toFixed(1) + "L" + xs + "," + (n.ly - 4).toFixed(1) + '"/>');
+          }
+          var name = n.label ? (narrow ? n.short : n.label) : nm(n.raw, narrow);
+          labs.push('<text class="sk-lab" x="' + x + '" y="' + (n.ly - 3).toFixed(1) + '" text-anchor="' + anc + '">' +
+            '<tspan class="sk-name">' + esc(trim(name, narrow ? 15 : 34)) + '</tspan>' +
+            '<tspan class="sk-val" x="' + x + '" dy="' + (narrow ? 12 : 14) + '">' + esc(value(n)) + "</tspan></text>");
+        });
+      }
+      place(M.left, true); place(M.right, false);
+      var midY = my + mh + 16;
+      labs.push('<text class="sk-lab sk-mid" x="' + (xM + NW / 2) + '" y="' + midY.toFixed(1) + '" text-anchor="middle">' +
+        '<tspan class="sk-name">' + (narrow ? "Outlays" : "Total outlays") + '</tspan><tspan class="sk-val" x="' + (xM + NW / 2) + '" dy="14">' + esc(money(M.out, true)) + "</tspan></text>");
+      var label = "Flow of federal money, " + yearLabel(fy) + ": receipts of " + money(M.rec) + " from " +
+        M.left.filter(function (n) { return n.side === "in"; }).map(function (n) { return nm(n.raw) + " " + money(n.v, true); }).join(", ") +
+        (M.out > M.rec ? "; deficit of " + money(M.out - M.rec) : "") + "; outlays of " + money(M.out) + " to " +
+        M.right.filter(function (n) { return n.side === "out"; }).map(function (n) { return (n.label || nm(n.raw)) + " " + money(n.v, true); }).join(", ") + ".";
+      plot.innerHTML = '<svg viewBox="0 0 ' + W + " " + H + '" width="' + W + '" height="' + H + '" role="img" aria-label="' + esc(label) + '">' +
+        parts.join("") + labs.join("") + "</svg><div class=\"tip\" hidden></div>";
+      interact(M, all);
+      tables(y);
+    }
+
+    function tables(y) {
+      var box = fig.querySelector(".sk-tables"), sum = fig.querySelector(".datatable summary");
+      if (!box) return;
+      function rows(list) {
+        return list.slice().sort(function (a, b) { return b[1] - a[1]; }).map(function (r) {
+          return "<tr><th scope='row'>" + esc(r[0]) + "</th><td class='num'>" + esc(money(r[1])) + "</td></tr>";
+        }).join("");
+      }
+      box.innerHTML = '<table class="plain"><caption>Receipts by source</caption><tbody>' + rows(y.receipts) +
+        '</tbody></table><table class="plain"><caption>Outlays by budget function</caption><tbody>' + rows(y.outlays) + "</tbody></table>";
+      sum.textContent = "Data as tables (" + yearLabel(fy) + ")";
+    }
+
+    function interact(M, all) {
+      var svg = plot.querySelector("svg"), tip = plot.querySelector(".tip"), links = svg.querySelectorAll(".sk-link");
+      var y = D.years[fy], prevLabel = y.complete ? "FY " + (fy - 1) : "same months of FY " + (fy - 1);
+      function info(n) {
+        var lines = ["<strong>" + esc(n.label || nm(n.raw)) + "</strong>"];
+        if (!n.label && nm(n.raw) !== n.raw) lines.push('<span class="sk-official">Treasury line: ' + esc(n.raw) + "</span>");
+        lines.push(esc(money(n.v)));
+        if (n.side === "in") lines.push((n.v / M.rec * 100).toFixed(1) + "% of receipts");
+        if (n.side !== "in") lines.push((n.v / M.out * 100).toFixed(1) + "% of outlays");
+        lines.push("$" + (n.v / M.out * 100).toFixed(2) + " of every $100 spent");
+        if (n.p && n.p > 0) lines.push((n.v >= n.p ? "+" : "\u2212") + Math.abs((n.v / n.p - 1) * 100).toFixed(1) + "% vs. " + prevLabel);
+        if (n.parts) {
+          var shown = n.parts.slice(0, 8).map(function (r) { return "\u2022 " + esc(nm(r[0])) + ": " + esc(money(r[1], true)); });
+          if (n.parts.length > 8) shown.push("\u2022 \u2026and " + (n.parts.length - 8) + " more");
+          lines.push(shown.join("<br>"));
+        }
+        if (n.side === "gap" && n.raw === "Deficit") lines.push("Covered, for example, by borrowing from the public");
+        return lines.join("<br>");
+      }
+      function show(i, evt) {
+        [].forEach.call(links, function (l) { l.classList.toggle("dim", +l.getAttribute("data-i") !== i); });
+        tip.innerHTML = info(all[i]); tip.hidden = false;
+        var r = plot.getBoundingClientRect(), x, yy;
+        if (evt && evt.clientX) { x = evt.clientX - r.left; yy = evt.clientY - r.top; }
+        else { var bb = links[i].getBoundingClientRect(); x = bb.left - r.left + bb.width / 2; yy = bb.top - r.top + bb.height / 2; }
+        tip.style.left = Math.min(Math.max(x - tip.offsetWidth / 2, 0), r.width - tip.offsetWidth) + "px";
+        tip.style.top = Math.max(yy - tip.offsetHeight - 14, 0) + "px";
+      }
+      function hide() {
+        tip.hidden = true;
+        [].forEach.call(links, function (l) { l.classList.remove("dim"); });
+      }
+      [].forEach.call(links, function (l) {
+        var i = +l.getAttribute("data-i");
+        l.setAttribute("tabindex", "0");
+        l.setAttribute("role", "button");
+        l.setAttribute("aria-label", (all[i].label || nm(all[i].raw)) + ": " + money(all[i].v));
+        l.addEventListener("pointermove", function (e) { show(i, e); });
+        l.addEventListener("pointerdown", function (e) { show(i, e); });
+        l.addEventListener("focus", function () { show(i); });
+        l.addEventListener("blur", hide);
+      });
+      svg.addEventListener("pointerleave", hide);
+    }
+    render();
+    onResize(render);
   }
 })();

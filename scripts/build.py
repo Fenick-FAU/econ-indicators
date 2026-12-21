@@ -18,13 +18,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from compute import (change, fmt_axis, fmt_change, fmt_date, fmt_long_date,  # noqa: E402
+from compute import (MONTHS, change, fmt_axis, fmt_change, fmt_date, fmt_long_date,  # noqa: E402
                      fmt_value, nice_ticks, transform, year_ago, d, shift_years)
 from content.catalog import GROUPS, PAGE_SECTIONS  # noqa: E402
 from content.details import DETAILS  # noqa: E402
 from content.sources import SOURCES  # noqa: E402
-from content.series import SERIES  # noqa: E402
-from content.metrics import EARLIEST, METRICS, UNITS, metric_for  # noqa: E402
+from content.series import ALL_SERIES  # noqa: E402
+from content.metrics import EARLIEST, METRICS, REC_START, UNITS, metric_for  # noqa: E402
 
 ET = ZoneInfo("America/New_York")
 esc = html.escape
@@ -33,9 +33,12 @@ esc = html.escape
 # ---------------------------------------------------------------- data access
 
 class Data:
-    def __init__(self, fred: dict, status: dict):
-        self.series = fred.get("series", {})
+    def __init__(self, fred: dict, status: dict, fiscal: dict | None = None):
+        fiscal = fiscal or {}
+        self.series = {**fred.get("series", {}), **fiscal.get("series", {})}
         self.status = status
+        self.sankey = fiscal.get("sankey", {})
+        self.fiscal = fiscal
 
     def obs(self, sid: str) -> list:
         return self.series.get(sid, {}).get("observations", [])
@@ -48,7 +51,7 @@ def load_data(data_dir: Path) -> Data:
     def rd(name):
         p = data_dir / name
         return json.loads(p.read_text()) if p.exists() else {}
-    return Data(rd("fred.json"), rd("status.json"))
+    return Data(rd("fred.json"), rd("status.json"), rd("fiscal.json"))
 
 
 def iso_to_et(ts: str) -> str:
@@ -93,7 +96,7 @@ class Cites:
 
 def row_numbers(row: dict, data: Data) -> dict | None:
     sid = row["series"]
-    freq = SERIES[sid]["freq"]
+    freq = ALL_SERIES[sid]["freq"]
     obs = transform(data.obs(sid), row.get("transform"), freq)
     if len(obs) < 2:
         return None
@@ -109,7 +112,7 @@ def row_numbers(row: dict, data: Data) -> dict | None:
         "fetched_at": data.entry(sid).get("fetched_at"),
         "sid": sid,
     }
-    if freq == "a":
+    if freq in ("a", "fy"):
         out["year"] = None  # for annual data the prior period *is* a year ago
     return out
 
@@ -131,13 +134,63 @@ def range_row(row: dict, data: Data) -> dict | None:
             "fetched_at": data.entry(row["lower"]).get("fetched_at"), "sid": row["lower"]}
 
 
-def numbers_html(sec_id: str, spec: dict, data: Data, run_at: str | None) -> str:
+def mts_years(data: Data) -> tuple[str | None, str | None]:
+    """(latest complete fiscal year, current partial fiscal year or None) in the MTS Table 9 data."""
+    years = sorted(data.sankey, key=int)
+    full = [y for y in years if data.sankey[y]["complete"]]
+    latest_full = full[-1] if full else None
+    partial = years[-1] if years and not data.sankey[years[-1]]["complete"] else None
+    return latest_full, partial
+
+
+def mts_amount(y: dict, what: str, prior: bool = False):
+    t = y["prior_totals" if prior else "totals"]
+    if what == "deficit":
+        if t.get("outlays") is None or t.get("receipts") is None:
+            return None
+        return t["outlays"] - t["receipts"]
+    return t.get(what)
+
+
+def fytd_span(record_date: str) -> str:
+    """'Oct–Nov' for a fiscal year to date ending in November."""
+    end = int(record_date[5:7])
+    return "Oct" if end == 10 else f"Oct–{MONTHS[end - 1]}"
+
+
+def mts_rows(row: dict, data: Data) -> list[dict]:
+    """Latest full fiscal year vs. the year before, and the current fiscal year to date vs. the same months a year
+    earlier, from the Monthly Treasury Statement (Table 9)."""
+    full, partial = mts_years(data)
+    out, what = [], row["what"]
+    fetched = data.fiscal.get("fetched_at")
+    for fy, is_partial in ((full, False), (partial, True)):
+        if not fy:
+            continue
+        y = data.sankey[fy]
+        cur, pri = mts_amount(y, what), mts_amount(y, what, prior=True)
+        if cur is None:
+            continue
+        label = row["label"] + (", fiscal year to date" if is_partial else "")
+        date = f"FY {fy} ({fytd_span(y['record_date'])})" if is_partial else f"FY {fy}"
+        prev = f"same months of FY {int(fy) - 1}" if is_partial else f"FY {int(fy) - 1}"
+        prior_cell = (fmt_change(change(cur, pri, "pct"), "pct"), prev) if pri else None
+        out.append({"label": label, "value": fmt_value(cur, "usd_tril" if abs(cur) >= 1000 else "usd_bil"),
+                    "date": date, "prior": prior_cell, "year": None, "fetched_at": fetched, "sid": None,
+                    "mts": True})
+    return out
+
+
+def numbers_html(sec_id: str, spec: dict, data: Data, run_at: str | None, cites=None) -> str:
     rows = []
     for r in spec["numbers"]:
-        rows.append(range_row(r, data) if r.get("type") == "range" else row_numbers(r, data))
+        if r.get("type") == "mts":
+            rows.extend(mts_rows(r, data) or [None])
+        else:
+            rows.append(range_row(r, data) if r.get("type") == "range" else row_numbers(r, data))
     if not any(rows):
-        return ('<p class="nodata">Current numbers will appear after the first data update '
-                '(the page fetches them from FRED every weekday).</p>')
+        return ('<p class="nodata">Current numbers will appear after the next data update '
+                '(the page fetches them every weekday).</p>')
     head = rows[0] if rows[0] else next(r for r in rows if r)
     body = []
     for r in rows:
@@ -146,9 +199,12 @@ def numbers_html(sec_id: str, spec: dict, data: Data, run_at: str | None) -> str
         if "note" in r:
             prior_cell, year_cell = f'<td colspan="2" data-label="Change">{esc(r["note"])}</td>', ""
         else:
-            prior_cell = f'<td data-label="From prior period">{esc(r["prior"][0])} <span class="vs">vs. {esc(r["prior"][1])}</span></td>'
+            prior_cell = (f'<td data-label="From prior period">{esc(r["prior"][0])} <span class="vs">vs. {esc(r["prior"][1])}</span></td>'
+                          if r["prior"] else '<td data-label="From prior period"><span class="vs">n/a</span></td>')
             year_cell = (f'<td data-label="From a year ago">{esc(r["year"][0])} <span class="vs">vs. {esc(r["year"][1])}</span></td>'
                          if r["year"] else '<td data-label="From a year ago"><span class="vs">n/a</span></td>')
+            if not any(x and x.get("year") for x in rows):
+                year_cell = ""
         body.append(f'<tr><th scope="row">{esc(r["label"])}</th><td class="num" data-label="Latest">{esc(r["value"])}</td>'
                     f'<td data-label="Period">{esc(r["date"])}</td>{prior_cell}{year_cell}</tr>')
     # stale-data note
@@ -158,21 +214,28 @@ def numbers_html(sec_id: str, spec: dict, data: Data, run_at: str | None) -> str
         stale = (f'<p class="stale" role="status">The latest update could not refresh some of these '
                  f'numbers; they are from {esc(iso_to_et(min(fetched)))}.</p>')
     # next release
-    rel = data.entry(spec.get("release_series", head["sid"])).get("release") or {}
+    rel = data.entry(spec.get("release_series", head["sid"]) or "").get("release") or {}
     nxt = ""
-    if rel.get("next_release"):
+    mts_next = data.fiscal.get("mts_next_release")
+    if any(r and r.get("mts") for r in rows) and mts_next:
+        nxt = (f'<p class="next"><strong>Next Monthly Treasury Statement:</strong> {esc(fmt_long_date(mts_next))} '
+               f'<span class="vs">(per Treasury’s Fiscal Data release calendar)</span></p>')
+    elif spec.get("next_text") and cites:
+        nxt = f'<p class="next">{cites.render(spec["next_text"])}</p>'
+    elif rel.get("next_release"):
         nxt = (f'<p class="next"><strong>Next scheduled release:</strong> '
                f'{esc(fmt_long_date(rel["next_release"]))} '
                f'<span class="vs">({esc(rel.get("release_name") or "")}, per FRED’s release calendar)</span></p>')
     elif rel.get("release_name"):
         nxt = (f'<p class="next"><strong>Next scheduled release:</strong> date not yet posted on FRED’s calendar '
                f'<span class="vs">({esc(rel["release_name"])})</span></p>')
+    year_th = '<th scope="col">Change from a year ago</th>' if any(r and r.get("year") for r in rows) else ""
     return f'''<div class="headline"><span class="big">{esc(head["value"])}</span>
 <span class="hl-label">{esc(head["label"])}, {esc(head["date"])}</span></div>
 <div class="tablewrap"><table class="numbers">
 <caption class="sr-only">Latest values and changes</caption>
 <thead><tr><th scope="col">Measure</th><th scope="col">Latest</th><th scope="col">Period</th>
-<th scope="col">Change from prior period</th><th scope="col">Change from a year ago</th></tr></thead>
+<th scope="col">Change from prior period</th>{year_th}</tr></thead>
 <tbody>{"".join(body)}</tbody></table></div>{stale}{nxt}'''
 
 
@@ -184,7 +247,7 @@ ML, MR, MT, MB = 52, 96, 14, 28
 
 def recession_spans(data: Data) -> list[list[str]]:
     spans, start = [], None
-    obs = [o for o in data.obs("USREC") if o[0] >= EARLIEST]
+    obs = [o for o in data.obs("USREC") if o[0] >= REC_START]
     for date, v in obs:
         if v >= 1 and start is None:
             start = date
@@ -198,9 +261,10 @@ def recession_spans(data: Data) -> list[list[str]]:
 
 def metric_obs(key: str, data: Data) -> tuple[list, str]:
     m = METRICS[key]
-    freq = SERIES[m["series"]]["freq"]
+    freq = ALL_SERIES[m["series"]]["freq"]
     obs = transform(data.obs(m["series"]), m.get("transform"), freq)
-    return [[dd, round(v, 4)] for dd, v in obs if dd >= EARLIEST], freq
+    start = m.get("earliest", EARLIEST)
+    return [[dd, round(v, 4)] for dd, v in obs if dd >= start], freq
 
 
 def series_json(data: Data) -> dict:
@@ -313,9 +377,80 @@ def chart_html(sec_id: str, spec: dict, data: Data) -> str:
 {range_controls("Date range for the " + title + " chart")}{legend}
 <div class="plot">{static_svg(sec_id, title, win, fmt, bool(c.get("zero")), spans, start, end)}</div>
 <script type="application/json" class="cdata">{payload}</script>
-<p class="chart-note">{esc(c.get("note", ""))} Shaded: U.S. recessions as dated by NBER. Source: FRED.</p>
+<p class="chart-note">{esc(c.get("note", ""))} Shaded: U.S. recessions as dated by NBER. Source: {esc(c.get("source", "FRED"))}.</p>
 <details class="datatable"><summary>Chart data as a table</summary><div class="tablewrap">
 <table><thead>{thead}</thead><tbody>{trs}</tbody></table></div></details></figure>'''
+
+
+# ---------------------------------------------------------------- budget (MTS Table 9)
+
+def _fmt_money(v: float) -> str:
+    return fmt_value(v, "usd_tril" if abs(v) >= 1000 else "usd_bil")
+
+
+def breakdown_html(side: str, data: Data) -> str:
+    """Table of receipts by source or outlays by function for the latest full fiscal year."""
+    full, _ = mts_years(data)
+    if not full:
+        return ""
+    y = data.sankey[full]
+    items, total = y[side], y["totals"].get(side)
+    if not total:
+        return ""
+    trs = []
+    for name, amt, pri, *_ in sorted(items, key=lambda r: -r[1]):
+        chg = fmt_change(change(amt, pri, "pct"), "pct") if pri and pri > 0 and amt > 0 else "—"
+        trs.append(f'<tr><th scope="row">{esc(name)}</th><td class="num" data-label="Amount">{_fmt_money(amt)}</td>'
+                   f'<td data-label="Share">{amt / total * 100:.1f}%</td>'
+                   f'<td data-label="vs. FY {int(full) - 1}">{chg}</td></tr>')
+    what = "Receipts by source" if side == "receipts" else "Outlays by budget function"
+    first = "Source" if side == "receipts" else "Function"
+    note = ("" if side == "receipts" else
+            '<p class="chart-note">Negative amounts are offsetting receipts and collections that are subtracted '
+            '(see “How it’s measured”).</p>')
+    return (f'<div class="tablewrap breakdown"><table class="plain">'
+            f'<caption>{what}, FY {full} (Monthly Treasury Statement, Table 9)</caption>'
+            f'<thead><tr><th scope="col">{first}</th><th scope="col">Amount</th>'
+            f'<th scope="col">Share of total</th><th scope="col">Change from FY {int(full) - 1}</th></tr></thead>'
+            f'<tbody>{"".join(trs)}</tbody>'
+            f'<tfoot><tr><th scope="row">Total</th><td class="num">{_fmt_money(total)}</td><td>100%</td><td></td></tr>'
+            f'</tfoot></table></div>{note}<p><a href="#budget-flow">See it as a flow diagram</a></p>')
+
+
+def sankey_html(data: Data) -> str:
+    full, _ = mts_years(data)
+    if not full:
+        return '<p class="nodata">The budget flow will appear after the next data update.</p>'
+    years = {fy: {k: y[k] for k in ("record_date", "complete", "receipts", "outlays", "totals")}
+             for fy, y in data.sankey.items()}
+    payload = json.dumps({"years": years, "default": full}, separators=(",", ":")).replace("</", "<\\/")
+    y = data.sankey[full]
+    rec, out = y["totals"]["receipts"], y["totals"]["outlays"]
+    gap = out - rec
+    summary = (f"In FY {full} the federal government took in {_fmt_money(rec)} and spent {_fmt_money(out)}; "
+               + (f"the {_fmt_money(gap)} difference was the deficit." if gap > 0 else
+                  f"the {_fmt_money(-gap)} difference was a surplus."))
+
+    def rows(side):
+        return "".join(f"<tr><th scope='row'>{esc(n)}</th><td class='num'>{_fmt_money(a)}</td></tr>"
+                       for n, a, *_ in sorted(y[side], key=lambda r: -r[1]))
+    return (f'<p class="sk-summary">{esc(summary)}</p>'
+            '<figure class="sankey" aria-labelledby="sk-cap">'
+            f'<figcaption id="sk-cap">Federal receipts and outlays, <span class="sk-year">FY {full}</span></figcaption>'
+            '<div class="sk-controls js-only"><label>Fiscal year <select class="sk-fy"></select></label>'
+            '<div class="range" role="group" aria-label="Show amounts as">'
+            '<button type="button" data-mode="usd" aria-pressed="true">Dollars</button>'
+            '<button type="button" data-mode="per100" aria-pressed="false">Per $100 spent</button></div></div>'
+            '<div class="sk-plot"></div>'
+            f'<script type="application/json" class="skdata">{payload}</script>'
+            '<p class="chart-note">Hover over or tap a flow for details. Left: receipts by source. Right: outlays by '
+            'budget function; smaller functions and negative lines (such as offsetting receipts) are combined in '
+            '“All other functions (net)”. The deficit is outlays minus receipts. Source: U.S. Treasury, Monthly '
+            'Treasury Statement, Table 9.</p>'
+            f'<details class="datatable"><summary>Data as tables (FY {full})</summary><div class="tablewrap sk-tables">'
+            f'<table class="plain"><caption>Receipts by source</caption><tbody>{rows("receipts")}</tbody></table>'
+            f'<table class="plain"><caption>Outlays by budget function</caption><tbody>{rows("outlays")}</tbody></table>'
+            '</div></details></figure>')
 
 
 def compare_html() -> str:
@@ -334,7 +469,7 @@ units (for example percent and dollars) get their own panel, lined up on the sam
 <p class="cmp-msg" role="status" aria-live="polite"></p>
 <figure class="chart cmpchart"><figcaption><span class="cmp-title">Comparison</span> <span class="rangecap"></span></figcaption>
 {range_controls("Date range for the comparison chart")}<ul class="legend"></ul><div class="plot"></div>
-<p class="chart-note">Shaded: U.S. recessions as dated by NBER. Source: FRED.</p>
+<p class="chart-note">Shaded: U.S. recessions as dated by NBER. Sources: FRED; U.S. Treasury (Fiscal Data); OMB Historical Tables. Each indicator’s section names its source.</p>
 <details class="datatable"><summary>Comparison data as a table</summary><div class="tablewrap"><table></table></div></details>
 </figure>
 <p><button type="button" class="copylink">Copy a link to this comparison</button> <span class="copied" role="status"></span></p></div></section>'''
@@ -371,11 +506,18 @@ def section_html(sec_id: str, title: str, phase: int, data: Data, run_at: str | 
                    + "".join(f"<li>{esc(x)}</li>" for x in spec["pending"]) + "</ul></div>")
     fred_links = " · ".join(
         f'<a href="https://fred.stlouisfed.org/series/{sid}">{sid}</a>' for sid in spec.get("fred", []))
+    data_line = (f'<p class="fredlinks">Data on FRED: {fred_links}</p>' if fred_links else "")
+    if spec.get("data_links"):
+        data_line += ('<p class="fredlinks">Data: ' + " · ".join(
+            f'<a href="{esc(u)}">{esc(t)}</a>' for t, u in spec["data_links"]) + "</p>")
+    visual = sankey_html(data) if spec.get("sankey") else chart_html(sec_id, spec, data)
+    if spec.get("breakdown"):
+        visual = breakdown_html(spec["breakdown"], data) + visual
     return f'''<section id="{sec_id}" class="indicator" aria-labelledby="{sec_id}-h">
 <h3 id="{sec_id}-h">{esc(title)} <a class="self" href="#{sec_id}" aria-label="Link to this section">#</a></h3>
 <div id="{sec_id}-numbers" class="block numbers-block"><h4 class="sr-only">Current numbers</h4>
-{numbers_html(sec_id, spec, data, run_at)}{chart_html(sec_id, spec, data)}
-<p class="fredlinks">Data on FRED: {fred_links}</p></div>
+{numbers_html(sec_id, spec, data, run_at, cites)}{visual}
+{data_line}</div>
 <div id="{sec_id}-what" class="block what"><h4>What it is</h4>
 <p>{cites.render(what["definition"])}</p>{formula}
 <p class="why"><strong>Why it matters:</strong> {cites.render(what["why"])}</p></div>
@@ -390,7 +532,9 @@ def page_section_html(sec_id: str, title: str, phase: int, data: Data) -> str:
     if sec_id == "about":
         return f'''<section id="about" class="pagesec" aria-labelledby="about-h"><h2 id="about-h">About this page</h2>
 <p>Numbers come from <a href="https://fred.stlouisfed.org/">FRED</a>, the free data service of the Federal Reserve
-Bank of St. Louis, which republishes official statistics from the agencies named in each section. The page
+Bank of St. Louis, which republishes official statistics from the agencies named in each section; federal budget
+and debt figures come directly from the U.S. Treasury’s <a href="https://fiscaldata.treasury.gov/">Fiscal Data</a>
+service and OMB’s <a href="https://www.whitehouse.gov/omb/budget/historical-tables/">Historical Tables</a>. The page
 refreshes automatically every weekday at about 10 a.m. Eastern. Agencies revise many of these numbers, so a value
 can change after it first appears. If a data source can’t be reached, the page keeps the last good numbers and
 says so.</p>
@@ -405,7 +549,9 @@ def status_html(data: Data) -> tuple[str, str | None]:
     run_at = f.get("last_success")
     when = iso_to_et(run_at) if run_at else "not yet"
     note = ""
-    fails = f.get("failures") or []
+    fails = (f.get("failures") or []) + (data.status.get("fiscal", {}).get("failures") or [])
+    if fails and not f.get("failures"):
+        f = data.status["fiscal"]
     if fails:
         items = ", ".join(sorted({x["series"] for x in fails}))
         note = (f'<p class="status-note" role="status">Last update attempt '

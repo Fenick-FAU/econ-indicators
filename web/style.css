@@ -145,3 +145,36 @@ html.no-js .js-only{display:none}
   .tip{white-space:normal;max-width:70vw}
 }
 @media (forced-colors:active){.range button[aria-pressed="true"]{forced-color-adjust:none;background:Highlight;color:HighlightText}}
+/* ---- budget flow (Sankey) and breakdown tables ---- */
+:root{--sk-in:#257de0;--sk-gap:#f47230;--sk-out:#7d869c}
+@media (prefers-color-scheme:dark){:root{--sk-in:#338ced;--sk-gap:#e76624;--sk-out:#8b94ad}}
+.sk-summary{font-size:1.05rem;margin:.6rem 0 .2rem}
+.sankey{margin:.6rem 0 0}
+.sankey figcaption{font-weight:600}
+.sk-controls{display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;margin:.4rem 0}
+.sk-controls .range{margin:0}
+.sk-controls select{font:inherit;font-size:.9rem;padding:.2rem .3rem;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text);min-height:32px}
+.sk-plot{position:relative}
+.sk-plot svg{display:block;width:100%;height:auto}
+.sk-link{stroke:none;cursor:pointer;transition:opacity .15s}
+.sk-link.in{fill:var(--sk-in);opacity:.42}
+.sk-link.out{fill:var(--sk-out);opacity:.38}
+.sk-link.gap{fill:var(--sk-gap);opacity:.55}
+.sk-link:hover,.sk-link:focus{opacity:.85;outline:none}
+.sk-link.dim{opacity:.12}
+.sk-node{fill:var(--text)} .sk-node.gap{fill:var(--sk-gap)} .sk-node.mid{fill:var(--navy)}
+@media (prefers-color-scheme:dark){.sk-node.mid{fill:var(--gold)}}
+.sk-lab{fill:var(--text);font-size:12.5px}
+.sk-name{font-weight:600} .sk-val{fill:var(--muted);font-size:12px}
+.sk-leader{stroke:var(--muted);stroke-width:1;fill:none}
+.sk-plot .tip{white-space:normal;max-width:300px;line-height:1.35}
+.sk-tables{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:1rem;max-height:none}
+table.plain{border-collapse:collapse;width:100%;font-size:.92rem}
+table.plain caption{text-align:left;font-weight:600;padding:.2rem 0}
+table.plain th,table.plain td{padding:.25rem .5rem;border-bottom:1px solid var(--line);text-align:left}
+table.plain td.num,table.plain td:nth-child(n+2){text-align:right;font-variant-numeric:tabular-nums}
+table.plain tfoot th,table.plain tfoot td{font-weight:700;border-top:2px solid var(--line)}
+.breakdown{margin:.8rem 0 .2rem}
+@media (max-width:600px){.sk-lab{font-size:11px}.sk-val{font-size:10.5px}}
+@media (forced-colors:active){.sk-link{fill:GrayText!important}.sk-node{fill:CanvasText}}
+.sk-official{color:var(--muted);font-size:.8rem}

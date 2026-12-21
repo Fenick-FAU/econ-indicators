@@ -121,7 +121,8 @@ def main() -> int:
         try:
             meta = fred.get("series", series_id=sid)["seriess"][0]
             obs = parse_obs(
-                fred.get("series/observations", series_id=sid, observation_start=EARLIEST)["observations"],
+                fred.get("series/observations", series_id=sid,
+                         observation_start=spec.get("start", EARLIEST))["observations"],
                 today,
             )
             if spec.get("keep_days"):

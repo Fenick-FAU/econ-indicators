@@ -107,3 +107,42 @@ SOURCES = {
     "cps-weight": {"title": "CPS Weighting", "publisher": "U.S. Census Bureau",
                    "url": CPS + "technical-documentation/methodology/weighting.html", "checked": C},
 }
+
+FD = "https://fiscaldata.treasury.gov/"
+FS = "Bureau of the Fiscal Service, U.S. Department of the Treasury"
+OMBP = "Office of Management and Budget"
+SOURCES.update({
+    # ---- Treasury (Bureau of the Fiscal Service)
+    "fd-mts": {"title": "Monthly Treasury Statement (MTS): dataset description and data dictionary", "publisher": FS,
+               "url": FD + "datasets/monthly-treasury-statement/", "checked": C},
+    "mts-sep25": {"title": "Monthly Treasury Statement, September 2025 (introduction)", "publisher": FS,
+                  "url": FD + "static-data/published-reports/mts/MonthlyTreasuryStatement_202509.pdf", "checked": C},
+    "mts-nov26": {"title": "Monthly Treasury Statement, November 2026 (explanatory notes and release schedule)",
+                  "publisher": FS,
+                  "url": FD + "static-data/published-reports/mts/MonthlyTreasuryStatement_202611.pdf", "checked": C},
+    "fd-dtp": {"title": "Debt to the Penny: dataset description and data dictionary", "publisher": FS,
+               "url": FD + "datasets/debt-to-the-penny/", "checked": C},
+    "fd-hdo": {"title": "Historical Debt Outstanding: dataset description", "publisher": FS,
+               "url": FD + "datasets/historical-debt-outstanding/", "checked": C},
+    "afg-debt": {"title": "America’s Finance Guide: National Debt", "publisher": "U.S. Department of the Treasury",
+                 "url": FD + "americas-finance-guide/national-debt/", "checked": C},
+    "afg-deficit": {"title": "America’s Finance Guide: National Deficit", "publisher": "U.S. Department of the Treasury",
+                    "url": FD + "americas-finance-guide/national-deficit/", "checked": C},
+    "afg-spending": {"title": "America’s Finance Guide: Federal Spending", "publisher": "U.S. Department of the Treasury",
+                     "url": FD + "americas-finance-guide/federal-spending/", "checked": C},
+    # ---- OMB
+    "omb-hist": {"title": "Historical Tables", "publisher": OMBP,
+                 "url": "https://www.whitehouse.gov/omb/budget/historical-tables/", "checked": C},
+    "omb-intro": {"title": "Introduction to the Historical Tables, Budget of the U.S. Government, Fiscal Year 2027",
+                  "publisher": OMBP,
+                  "url": "https://www.whitehouse.gov/wp-content/uploads/2026/04/hist_intro_fy2027.pdf", "checked": C},
+    "omb-about": {"title": "Office of Management and Budget", "publisher": "The White House",
+                  "url": "https://www.whitehouse.gov/omb/", "checked": C},
+    # ---- FRED series notes
+    "fred-gfdegdq": {"title": "Federal Debt: Total Public Debt as Percent of Gross Domestic Product (GFDEGDQ188S)",
+                     "publisher": "Federal Reserve Bank of St. Louis (FRED)",
+                     "url": "https://fred.stlouisfed.org/series/GFDEGDQ188S", "checked": C},
+    "fred-gfdebtn": {"title": "Federal Debt: Total Public Debt (GFDEBTN)",
+                     "publisher": "Federal Reserve Bank of St. Louis (FRED)",
+                     "url": "https://fred.stlouisfed.org/series/GFDEBTN", "checked": C},
+})

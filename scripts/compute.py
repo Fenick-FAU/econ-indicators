@@ -23,6 +23,8 @@ def year_ago(obs: list, freq: str, idx: int = -1):
     the last observation on or before that date (within a week). None if missing."""
     date = d(obs[idx][0])
     target = shift_years(date, -1)
+    if freq == "fy":
+        return None  # for fiscal-year data the prior period *is* a year ago
     if freq == "d":
         best = None
         for o in obs:
@@ -47,6 +49,8 @@ def yoy(obs: list, freq: str) -> list:
     out = []
     for date, v in obs:
         prev = by_date.get(shift_years(d(date), -1).isoformat())
+        if freq == "fy" and prev is None:  # FY1977 followed a June-to-June year
+            prev = next((v0 for d0, v0 in reversed(obs) if d0 < date and int(d0[:4]) == int(date[:4]) - 1), None)
         if prev:
             out.append([date, (v / prev - 1) * 100])
     return out
@@ -72,6 +76,8 @@ def fmt_date(s: str, freq: str) -> str:
         return f"{MONTHS[x.month - 1]} {x.year}"
     if freq == "a":
         return str(x.year)
+    if freq == "fy":  # federal fiscal year, dated by the day it ends
+        return f"FY {x.year}"
     return f"{MONTHS[x.month - 1]} {x.day}, {x.year}"
 
 
@@ -81,7 +87,7 @@ def fmt_long_date(s: str) -> str:
 
 
 def fmt_value(v: float, fmt: str) -> str:
-    if v < 0 and fmt.startswith("pct"):
+    if v < 0 and (fmt.startswith("pct") or fmt.startswith("usd")):
         return "−" + fmt_value(-v, fmt)
     if fmt == "pct1":
         return f"{v:.1f}%"
@@ -89,6 +95,8 @@ def fmt_value(v: float, fmt: str) -> str:
         return f"{v:.2f}%"
     if fmt == "usd_tril":  # input in billions
         return f"${v / 1000:,.2f} trillion"
+    if fmt == "usd_bil":  # input in billions
+        return f"${v:,.1f} billion"
     if fmt == "index1":
         return f"{v:,.1f}"
     if fmt == "index3":
@@ -103,6 +111,8 @@ def fmt_axis(v: float, fmt: str) -> str:
         return f"{v:g}%"
     if fmt == "usd_tril":
         return f"${v / 1000:g}T"
+    if fmt == "usd_bil":
+        return f"${v:,g}B"
     return f"{v:g}"
 
 

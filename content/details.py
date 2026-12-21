@@ -23,6 +23,15 @@ ECO2013_UNITS = {
 }
 
 
+# ECO2023 (micro) units, for OpenStax Principles of Microeconomics chapters. Unit 5 confirmed by the instructor
+# on 2026-12-21: "Production, Costs, and Industry Structure", Chapters 7 and 16. Other units to be added with the
+# micro sections.
+ECO2023_UNITS = {
+    7: (5, "Production, Costs, and Industry Structure"),
+    16: (5, "Production, Costs, and Industry Structure"),
+}
+
+
 def ox(ch, title, sec, slug, note=None):
     unit = ECO2013_UNITS.get(ch)
     return {"book": MB, "chapter": ch, "title": title, "url": MACRO + slug,
@@ -535,3 +544,9 @@ DETAILS["fed-funds-rate"] = {
            "Monetary Policy and Economic Outcomes"),
     ],
 }
+
+
+# ----------------------------------------------------------------------------- Government (see details_fiscal.py)
+from content.details_fiscal import FISCAL_DETAILS  # noqa: E402
+
+DETAILS.update(FISCAL_DETAILS)

@@ -83,3 +83,6 @@ housing-starts
 # Business cycle
 recessions
 sahm-rule
+
+# Added 2026-12-21 (budget pack)
+budget-flow
