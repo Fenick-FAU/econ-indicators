@@ -32,6 +32,18 @@ ECO2023_UNITS = {
 }
 
 
+MICRO = "https://openstax.org/books/principles-microeconomics-3e/pages/"
+MIB = "Principles of Microeconomics 3e (OpenStax)"
+
+
+def oxm(ch, title, sec, slug, note=None):
+    """A Principles of Microeconomics 3e section (ECO2023)."""
+    unit = ECO2023_UNITS.get(ch)
+    return {"book": MIB, "chapter": ch, "title": title, "url": MICRO + slug,
+            "course": f"ECO2023 Unit {unit[0]}: {unit[1]}" if unit else None,
+            "note": f"Section {sec}" + (f": {note}" if note else "")}
+
+
 def ox(ch, title, sec, slug, note=None):
     unit = ECO2013_UNITS.get(ch)
     return {"book": MB, "chapter": ch, "title": title, "url": MACRO + slug,
@@ -550,3 +562,11 @@ DETAILS["fed-funds-rate"] = {
 from content.details_fiscal import FISCAL_DETAILS  # noqa: E402
 
 DETAILS.update(FISCAL_DETAILS)
+
+# ----------------------------------------------------------------------------- Phase 2 (see details_p2.py)
+from content.details_p2 import _DETAILS as _P2  # noqa: E402
+
+DETAILS.update(_P2)
+from content.details_p2b import _DETAILS as _P2B  # noqa: E402
+
+DETAILS.update(_P2B)

@@ -112,6 +112,39 @@ def fiscal_fixture(tmp: Path, run_at="2026-12-21T15:05:00+00:00"):
                                                  "mts_next_release": "2027-01-13"}))
 
 
+class Phase2Tests(unittest.TestCase):
+    def test_diff_transform(self):
+        self.assertEqual(compute.transform([["2026-01-01", 100.0], ["2026-02-01", 103.0]], "diff", "m"),
+                         [["2026-02-01", 3.0]])
+
+    def test_weekly_yoy_uses_nearest_prior_week(self):
+        obs = [["2025-12-13", 100.0], ["2026-12-12", 110.0]]
+        self.assertAlmostEqual(compute.yoy(obs, "w")[0][1], 10.0)
+
+    def test_formats(self):
+        self.assertEqual(compute.fmt_value(-120300, "usd_mil"), "−$120.3 billion")
+        self.assertEqual(compute.fmt_value(256, "thous"), "256,000")
+        self.assertEqual(compute.fmt_value(0.193, "usd3"), "$0.193")
+        self.assertEqual(compute.fmt_change(0.03, "pp", "pct2"), "+0.03 pt")
+        self.assertEqual(compute.fmt_change(-15700, "abs", "usd_mil"), "−$15.7 billion")
+
+    def test_derived_share(self):
+        data = build.Data({"series": {"PCEC": {"observations": [["2026-07-01", 68.0]]},
+                                      "GDP": {"observations": [["2026-07-01", 100.0]]}}}, {})
+        self.assertEqual(data.obs("SHARE_PCEC"), [["2026-07-01", 68.0]])
+
+    def test_every_cited_source_exists_and_every_catalog_metric_resolves(self):
+        from content.details import DETAILS
+        from content.metrics import METRICS, metric_for
+        from content.sources import SOURCES
+        for sec, spec in DETAILS.items():
+            for key in re.findall(r"\[\[([a-z0-9-]+)\]\]", json.dumps(spec)):
+                self.assertIn(key, SOURCES, sec)
+            for s in (spec.get("chart") or {}).get("series", []):
+                metric_for(s["id"], s.get("transform"))  # raises if a chart line has no metric
+        self.assertEqual(len(METRICS), len({m["label"] for m in METRICS.values()}))
+
+
 class FiscalTests(unittest.TestCase):
     def test_fiscal_year_format_and_no_year_ago(self):
         self.assertEqual(compute.fmt_date("2025-09-30", "fy"), "FY 2025")

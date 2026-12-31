@@ -23,7 +23,7 @@ from compute import (MONTHS, change, fmt_axis, fmt_change, fmt_date, fmt_long_da
 from content.catalog import GROUPS, PAGE_SECTIONS  # noqa: E402
 from content.details import DETAILS  # noqa: E402
 from content.sources import SOURCES  # noqa: E402
-from content.series import ALL_SERIES  # noqa: E402
+from content.series import ALL_SERIES, DERIVED  # noqa: E402
 from content.intl import DEFAULT_SELECTED, FEATURED, INTL  # noqa: E402
 from content.metrics import EARLIEST, METRICS, REC_START, UNITS, metric_for  # noqa: E402
 
@@ -43,9 +43,16 @@ class Data:
         self.intl: dict = {}
 
     def obs(self, sid: str) -> list:
+        spec = DERIVED.get(sid)
+        if spec:  # ratio of two fetched series on matching dates, e.g. consumption as a share of GDP
+            num, den = (self.obs(x) for x in spec["ratio"])
+            dd = dict(den)
+            return [[t, v / dd[t] * spec.get("scale", 1) + spec.get("offset", 0)] for t, v in num if dd.get(t)]
         return self.series.get(sid, {}).get("observations", [])
 
     def entry(self, sid: str) -> dict:
+        if sid in DERIVED:
+            return self.series.get(DERIVED[sid]["ratio"][0], {})
         return self.series.get(sid, {})
 
 
@@ -105,12 +112,13 @@ def row_numbers(row: dict, data: Data) -> dict | None:
     latest, prior = obs[-1], obs[-2]
     ya = year_ago(obs, freq)
     kind = row["change"]
+    fc = lambda a, b: fmt_change(change(a, b, kind), kind, row["fmt"])  # noqa: E731
     out = {
         "label": row["label"],
         "value": fmt_value(latest[1], row["fmt"]),
         "date": fmt_date(latest[0], freq),
-        "prior": (fmt_change(change(latest[1], prior[1], kind), kind), fmt_date(prior[0], freq)),
-        "year": (fmt_change(change(latest[1], ya[1], kind), kind), fmt_date(ya[0], freq)) if ya else None,
+        "prior": (fc(latest[1], prior[1]), fmt_date(prior[0], freq)) if kind != "none" else None,
+        "year": (fc(latest[1], ya[1]), fmt_date(ya[0], freq)) if ya and kind != "none" else None,
         "fetched_at": data.entry(sid).get("fetched_at"),
         "sid": sid,
     }
@@ -261,6 +269,46 @@ def recession_spans(data: Data) -> list[list[str]]:
     return spans
 
 
+def _month_before(iso: str) -> str:
+    x = d(iso)
+    return (x.replace(day=1) - dt.timedelta(days=1)).replace(day=1).isoformat()
+
+
+def recession_table_html(data: Data) -> str:
+    """Recession dates as the page's FRED USREC series shows them (peak = month before the first recession month,
+    trough = last recession month), with lengths computed from the series."""
+    obs = data.obs("USREC")
+    if not obs:
+        return '<p class="nodata">Recession dates will appear after the next data update.</p>'
+    rows, start = [], None
+    for date, v in obs:
+        if v >= 1 and start is None:
+            start = date
+        if v < 1 and start is not None:
+            rows.append((_month_before(start), _month_before(date), None))
+            start = None
+    if start is not None:
+        rows.append((_month_before(start), None, obs[-1][0]))
+    last = rows[-1]
+    if last[1]:
+        head = (f'<div class="headline"><span class="big">{esc(fmt_date(last[1], "m"))}</span>'
+                f'<span class="hl-label">trough of the most recent recession in FRED’s USREC series, which runs through '
+                f'{esc(fmt_date(obs[-1][0], "m"))}</span></div>')
+    else:
+        head = (f'<div class="headline"><span class="big">In recession</span><span class="hl-label">per FRED’s USREC '
+                f'series since {esc(fmt_date(last[0], "m"))}</span></div>')
+    body = []
+    for peak, trough, _ in reversed(rows):
+        months = round((d(trough or obs[-1][0]) - d(peak)).days / 30.44)
+        body.append(f'<tr><td>{esc(fmt_date(peak, "m"))}</td><td>{esc(fmt_date(trough, "m")) if trough else "ongoing"}</td>'
+                    f'<td class="num">{months}</td></tr>')
+    return (head + '<div class="tablewrap"><table class="plain"><caption>U.S. recessions since 1929, '
+            'from FRED’s USREC series (newest first)</caption><thead><tr><th scope="col">Peak (month before)</th>'
+            '<th scope="col">Trough</th><th scope="col">Length (months)</th></tr></thead><tbody>'
+            + "".join(body) + '</tbody></table></div><p class="chart-note">Length = months from peak to trough, '
+            'computed on this page from the monthly series. Source: FRED, Federal Reserve Bank of St. Louis.</p>')
+
+
 def metric_obs(key: str, data: Data) -> tuple[list, str]:
     m = METRICS[key]
     freq = ALL_SERIES[m["series"]]["freq"]
@@ -278,6 +326,29 @@ def series_json(data: Data) -> dict:
             out["metrics"][k] = {"label": m["label"], "short": m["short"], "unit": m["unit"],
                                  "fmt": m["fmt"], "freq": freq, "p": obs}
     return out
+
+
+def end_label(v: float, fmt: str) -> str:
+    """Short end-of-line labels for formats whose full text doesn't fit the right margin."""
+    sg, a = ("−" if v < 0 else ""), abs(v)
+    if fmt == "usd_mil":
+        return f"{sg}${a / 1000:,.1f}B"
+    if fmt == "usd_bil":
+        return f"{sg}${a:,.1f}B"
+    if fmt == "thous" and a >= 1000:
+        return f"{sg}{a / 1000:,.2f}M"
+    return fmt_value(v, fmt)
+
+
+DASH = [None, "7 3", "2 3", "10 3 2 3", None, "7 3", "2 3", "10 3 2 3"]
+
+
+def series_cls(i: int, n: int) -> tuple[str, str]:
+    """Indicator charts: 1–2 lines use the s0/s1 styles; 3+ use the categorical c0–c7 palette plus dashes."""
+    if n <= 2:
+        return f"s{i}", ""
+    dash = DASH[i % 8]
+    return f"c{i % 8}", (f' stroke-dasharray="{dash}"' if dash else "")
 
 
 def static_svg(sec_id: str, title: str, lines: list, fmt: str, zero: bool, spans: list, start, end) -> str:
@@ -310,9 +381,10 @@ def static_svg(sec_id: str, title: str, lines: list, fmt: str, zero: bool, spans
         parts.append(f'<text class="ax" x="{X(f"{yr}-01-01"):.1f}" y="{H - 8}" text-anchor="middle">{yr}</text>')
     for i, (s, freq, obs) in enumerate(lines):
         pts = " ".join(f"{X(dd):.1f},{Y(v):.1f}" for dd, v in obs)
-        parts.append(f'<polyline class="ln s{i}" points="{pts}"/>')
+        cls, dash = series_cls(i, len(lines))
+        parts.append(f'<polyline class="ln {cls}" points="{pts}"{dash}/>')
         parts.append(f'<text class="endlab" x="{W - MR + 8}" y="{Y(obs[-1][1]) + 4 + i * 14:.1f}">'
-                     f'{esc(fmt_value(obs[-1][1], fmt))}</text>')
+                     f'{esc(end_label(obs[-1][1], fmt))}</text>')
     s0, f0, o0 = lines[0]
     mn, mx = min(o0, key=lambda o: o[1]), max(o0, key=lambda o: o[1])
     desc = (f"Line chart of {s0['label'].lower()} from {fmt_date(o0[0][0], f0)} to {fmt_date(o0[-1][0], f0)}. "
@@ -360,23 +432,25 @@ def chart_html(sec_id: str, spec: dict, data: Data) -> str:
     if not lines:
         return ""
     end = max(d(o[-1][0]) for _, _, o in lines)
-    start = shift_years(end, -10)
+    yrs = 5 if any(f in ("w", "d") for _, f, _ in lines) else 10  # weekly charts: shorter default keeps the page light
+    start = shift_years(end, -yrs)
     win = [(s, f, [o for o in obs if d(o[0]) >= start]) for s, f, obs in lines]
     spans = recession_spans(data)
     fmt, title = c["fmt"], c["title"]
-    inline = {"fmt": fmt, "zero": bool(c.get("zero")), "end": end.isoformat(), "min": full_start,
+    inline = {"fmt": fmt, "zero": bool(c.get("zero")), "end": end.isoformat(), "min": full_start, "def": str(yrs),
               "rec": [sp for sp in spans if sp[1] >= start.isoformat()],
               "series": [{"k": s["key"], "n": s["label"], "f": f, "p": o} for s, f, o in win]}
     legend = ""
     if len(win) > 1:
         legend = '<ul class="legend">' + "".join(
-            f'<li><span class="key s{i}" aria-hidden="true"></span>{esc(s["label"])}</li>'
+            f'<li><span class="key {series_cls(i, len(win))[0]}{" dashed" if series_cls(i, len(win))[1] else ""}" '
+            f'aria-hidden="true"></span>{esc(s["label"])}</li>'
             for i, (s, _, _) in enumerate(win)) + "</ul>"
     thead, trs = data_table(win, fmt)
     payload = json.dumps(inline, separators=(",", ":")).replace("</", "<\\/")
     return f'''<figure class="chart" data-sec="{sec_id}">
-<figcaption>{esc(title)} <span class="rangecap">(last 10 years)</span></figcaption>
-{range_controls("Date range for the " + title + " chart")}{legend}
+<figcaption>{esc(title)} <span class="rangecap">(last {yrs} years)</span></figcaption>
+{range_controls("Date range for the " + title + " chart", default=str(yrs))}{legend}
 <div class="plot">{static_svg(sec_id, title, win, fmt, bool(c.get("zero")), spans, start, end)}</div>
 <script type="application/json" class="cdata">{payload}</script>
 <p class="chart-note">{esc(c.get("note", ""))} Shaded: U.S. recessions as dated by NBER. Source: {esc(c.get("source", "FRED"))}.</p>
@@ -591,7 +665,7 @@ def section_html(sec_id: str, title: str, phase: int, data: Data, run_at: str | 
         for h, paras in spec["measured"])
     links = "".join(f'<li><a href="{esc(u)}">{esc(t)}</a></li>' for t, u in spec["links"])
     course = "".join(
-        (f'<strong>{esc(c["course"])}</strong> — ' if c.get("course") else "") +
+        "<li>" + (f'<strong>{esc(c["course"])}</strong> — ' if c.get("course") else "") +
         f'<a href="{esc(c["url"])}">{esc(c["book"])}, Chapter {c["chapter"]}: {esc(c["title"])}</a>'
         + (f' — {esc(c["note"])}' if c.get("note") else "") + "</li>" for c in spec["course"])
     pending = ""
@@ -611,7 +685,7 @@ def section_html(sec_id: str, title: str, phase: int, data: Data, run_at: str | 
     return f'''<section id="{sec_id}" class="indicator" aria-labelledby="{sec_id}-h">
 <h3 id="{sec_id}-h">{esc(title)} <a class="self" href="#{sec_id}" aria-label="Link to this section">#</a></h3>
 <div id="{sec_id}-numbers" class="block numbers-block"><h4 class="sr-only">Current numbers</h4>
-{numbers_html(sec_id, spec, data, run_at, cites)}{visual}
+{recession_table_html(data) if spec.get("recession_table") else numbers_html(sec_id, spec, data, run_at, cites)}{visual}
 {data_line}</div>
 <div id="{sec_id}-what" class="block what"><h4>What it is</h4>
 <p>{cites.render(what["definition"])}</p>{formula}

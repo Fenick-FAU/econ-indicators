@@ -43,6 +43,7 @@
   });
 
   // ------------------------------------------------------------------ formatting
+  var LINE_DASH = [null, "7 3", "2 3", "10 3 2 3", null, "7 3", "2 3", "10 3 2 3"];
   var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   function neg(v, f) { return v < 0 ? "\u2212" + f(-v) : f(v); }
   function num(v, dp) { return v.toLocaleString("en-US", { minimumFractionDigits: dp, maximumFractionDigits: dp }); }
@@ -56,7 +57,15 @@
     usd_big: function (v) { return neg(v, function (x) { return "$" + bigWords(x); }); },
     big: function (v) { return neg(v, bigWords); },
     num1: function (v) { return neg(v, function (x) { return num(x, 1); }); },
-    num2: function (v) { return neg(v, function (x) { return num(x, x >= 100 ? 0 : 2); }); }
+    num2: function (v) { return neg(v, function (x) { return num(x, x >= 100 ? 0 : 2); }); },
+    num0: function (v) { return neg(v, function (x) { return num(x, 0); }); },
+    num3: function (v) { return neg(v, function (x) { return num(x, 3); }); },
+    num4: function (v) { return neg(v, function (x) { return num(x, 4); }); },
+    usd3: function (v) { return neg(v, function (x) { return "$" + num(x, 3); }); },
+    usd2: function (v) { return neg(v, function (x) { return "$" + num(x, 2); }); },
+    usd_bil: function (v) { return neg(v, function (x) { return "$" + num(x, 1) + " billion"; }); },
+    usd_mil: function (v) { return neg(v, function (x) { return "$" + num(x / 1000, 1) + " billion"; }); },
+    thous: function (v) { return neg(v, function (x) { return num(x * 1000, 0); }); }
   };
   function bigWords(x) {
     if (x >= 1e12) return num(x / 1e12, 2) + " trillion";
@@ -79,6 +88,11 @@
     if (fmt === "usd_tril") return "$" + g(v / 1000) + "T";
     if (fmt === "usd0" || fmt === "usd_big") return "$" + compact(v);
     if (fmt === "big") return compact(v);
+    if (fmt === "usd_bil") return "$" + compact(v * 1e9);
+    if (fmt === "usd_mil") return "$" + compact(v * 1e6);
+    if (fmt === "usd2" || fmt === "usd3") return "$" + g(v);
+    if (fmt === "thous") return compact(v * 1000);
+    if (fmt === "num0") return compact(v);
     return g(v);
   }
   function fmtDate(iso, f) {
@@ -162,7 +176,7 @@
         var d = "", prev = null;
         list.forEach(function (o) {
           // break the line across gaps (e.g., a missing month)
-          var gap = prev && (t(o[0]) - t(prev[0])) > { d: 10, m: 40, q: 100, a: 400, fy: 460 }[f] * 864e5;
+          var gap = prev && (t(o[0]) - t(prev[0])) > { d: 10, w: 15, m: 40, q: 100, a: 400, fy: 460 }[f] * 864e5;
           d += (d && !gap ? "L" : "M") + X(o[0]).toFixed(1) + "," + Y(o[1]).toFixed(1);
           prev = o;
         });
@@ -227,6 +241,10 @@
     if (tight && fmt === "usd_tril") return "$" + num(v / 1000, 2) + "T";
     if (tight && (fmt === "usd_big" || fmt === "big")) return (v < 0 ? "\u2212" : "") + (fmt === "big" ? "" : "$") + compact(Math.abs(v));
     if (tight && fmt === "usd0") return "$" + compact(v);
+    var sg = v < 0 ? "\u2212" : "", a = Math.abs(v);
+    if (fmt === "usd_mil") return sg + "$" + num(a / 1000, 1) + "B";  // always short: "billion" doesn't fit
+    if (fmt === "usd_bil") return sg + "$" + num(a, 1) + "B";
+    if (fmt === "thous" && a >= 1000) return sg + num(a / 1000, 2) + "M";
     return FMT[fmt](v);
   }
   var clipSeq = 0;
@@ -319,10 +337,11 @@
     var cd = JSON.parse(fig.querySelector(".cdata").textContent);
     var plot = fig.querySelector(".plot"), cap = fig.querySelector(".rangecap");
     var title = fig.querySelector("figcaption").firstChild.textContent.trim();
-    var series = cd.series.map(function (s, i) { return { k: s.k, n: s.n, f: s.f, p: s.p, cls: "s" + i, dash: i === 1 ? "6 3" : null }; });
+    var series = cd.series.map(function (s, i) { var many = cd.series.length > 2;  // 3+ lines use the 8-color categorical palette plus dashes
+      return { k: s.k, n: s.n, f: s.f, p: s.p, cls: (many ? "c" : "s") + i, dash: many ? LINE_DASH[i % 8] : (i === 1 ? "6 3" : null) }; });
     var rec = cd.rec, full = false;
     var maxY = +cd.end.slice(0, 4), minY = +cd.min.slice(0, 4);
-    var state = { mode: "10", from: maxY - 10, to: maxY };
+    var defY = +(cd.def || 10), state = { mode: String(defY), from: maxY - defY, to: maxY };
     var inlineStart = series.reduce(function (m, s) { return s.p.length && s.p[0][0] < m ? s.p[0][0] : m; }, "9999");
     function render() {
       var w = windowFor(state, cd.end);

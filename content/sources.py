@@ -146,3 +146,15 @@ SOURCES.update({
                      "publisher": "Federal Reserve Bank of St. Louis (FRED)",
                      "url": "https://fred.stlouisfed.org/series/GFDEBTN", "checked": C},
 })
+
+# Phase 2 sources (BEA, Federal Reserve, Census Bureau), in sources_p2.py
+from content.sources_p2 import SOURCES as _P2_SOURCES  # noqa: E402
+
+for _k, _v in _P2_SOURCES.items():
+    assert _k not in SOURCES or SOURCES[_k]["url"] == _v["url"], _k
+    SOURCES.setdefault(_k, _v)
+from content.details_p2b import SOURCES as _P2B_SOURCES  # noqa: E402
+
+for _k, _v in _P2B_SOURCES.items():
+    assert _k not in SOURCES or SOURCES[_k]["url"] == _v["url"], _k
+    SOURCES.setdefault(_k, _v)
